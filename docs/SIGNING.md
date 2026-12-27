@@ -15,3 +15,22 @@ Android allows an in-place update only when the application ID and signing ident
 5. Since a permanent-key APK cannot update a debug-key installation, install the permanent build first if you have not installed any development build. If switching later, uninstall only the phone installer, then pair once. Subsequent updates with the same signing identity can preserve data and pairing.
 
 CI validates the release build path using a throwaway key; that validation APK is discarded and must not be used. The permanent signing workflow only runs on manual dispatch on main and fails closed when secrets are missing. Protect main and review changes to workflows: repository workflows given secrets must be trusted. The actual permanent key remains the owner's responsibility. A signed build does not establish real Watch7 compatibility.
+
+## Easier option for Windows (no secret copy/paste)
+
+If GitHub CLI (`gh`) is installed, you can use it instead of the web secret forms. On your trusted PC, **outside the repository and any synced folder**, generate and back up the keystore as above. Run these in PowerShell from the directory containing it:
+
+```powershell
+gh auth login
+gh secret list --repo trimbaland/WatchTransfer
+```
+
+Check the list first. If either of the two signing secrets already exists, stop: do not overwrite an existing signing identity. Otherwise, upload the key and then enter the same password you used for the keystore at the CLI's interactive secret prompt:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\WatchTransfer-release.p12))) | gh secret set WATCHTRANSFER_KEYSTORE_BASE64 --repo trimbaland/WatchTransfer
+gh secret set WATCHTRANSFER_KEYSTORE_PASSWORD --repo trimbaland/WatchTransfer
+gh secret list --repo trimbaland/WatchTransfer
+```
+
+Verify both names appear; never print their values. Then run the signing workflow from the Actions tab. This avoids transferring private signing material through chat, the clipboard, or command-line arguments. If one upload fails, retain the same keystore/password and complete only the missing secret. The signing workflow is prepared; the actual owner key is still unconfigured. Note that a signed APK artifact is not itself secret, and its accessibility depends on repository visibility.

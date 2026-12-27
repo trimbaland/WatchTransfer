@@ -9,3 +9,23 @@
 - The optional private release-signing workflow is configured, with ephemeral-key QA in CI. Permanent signing still requires secure GitHub Actions secrets; do not mistake debug or throwaway-key builds for stable signed releases.
 
 Test plan: 118 JVM smoke assertions, 22 JVM unit tests, 32 Android instrumentation tests, production APK launch and 130% font smoke. New recovery tests include real activity recreation, cache disappearance, incorrect watch identity, missing version, incomplete verification, rejection, pre-install transfer failure, direct manual fallback, Retry confirmation, and new share protection. Physical phone and watch pairing/network/installation remain untested.
+
+## Verified results
+
+Source commit: `bbadee8da61612a6555722f93d279729906f553b`.
+
+[GitHub Actions run 52128902635](https://github.com/trimbaland/WatchTransfer/actions/runs/52128902635) completed successfully.
+
+| Check | Result |
+|---|---|
+| Local JVM smoke checks | 118/118 passed |
+| Android JVM unit tests | 22/22 passed |
+| Android 14 emulator instrumentation | 32/32 passed |
+| Emulator launch, pairing dialog, invalid code, 130% font and relaunch | Passed |
+| Debug APK assembly and archive integrity | Passed |
+| Release signing with disposable QA key and apksigner verification | Passed |
+| Android lint | 0 errors, 24 warnings |
+
+Debug APK SHA-256: `e28903e1cfd87a5a896c00f9745d8c31bcc610768e82d3cf976874c75ab8c9aa`.
+
+The emulator tests exercise simulated watch transport, not an actual Galaxy Watch7 over Wi-Fi. Physical Galaxy S24/Watch7 pairing, network interruptions and installation still require real-device acceptance testing. The permanent user-owned signing key has not been provisioned; the debug APK is only for testing.
