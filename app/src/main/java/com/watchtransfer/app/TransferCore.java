@@ -36,6 +36,32 @@ final class TransferCore {
                 || (n[0] == 192 && n[1] == 168) || (n[0] == 169 && n[1] == 254);
     }
     static boolean validCode(String code) { return code != null && code.matches("[0-9]{6}"); }
+
+    /** A shell response is complete only after the unique end marker and exit status arrive. */
+    static String readShell(InputStream in, String marker) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        String prefix = "\n" + marker + ":";
+        while (true) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Cancelled");
+            int n = in.read(buf);
+            if (n < 0) throw new EOFException("Watch disconnected before command completion.");
+            if (n == 0) continue;
+            if (out.size() + n > 65536) throw new IOException("Unexpected response from watch.");
+            out.write(buf, 0, n);
+            String text = out.toString(StandardCharsets.UTF_8.name()).replace("\r\n", "\n");
+            int start = text.indexOf(prefix);
+            if (start >= 0) {
+                int end = text.indexOf('\n', start + prefix.length());
+                if (end >= 0) {
+                    String status = text.substring(start + prefix.length(), end);
+                    if (!status.matches("[0-9]{1,3}")) throw new IOException("Invalid shell completion response.");
+                    String result = text.substring(0, start).trim();
+                    return status.equals("0") ? result : result + "\n[Watch exit status " + status + "]";
+                }
+            }
+        }
+    }
     static boolean installSucceeded(String result) {
         return result != null && result.trim().equals("Success");
     }

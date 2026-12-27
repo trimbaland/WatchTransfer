@@ -51,6 +51,12 @@ public class TransferCoreTest {
         assertThrows(InterruptedIOException.class,()->TransferCore.push(new ByteArrayInputStream(new byte[65537]),65537,new ByteArrayInputStream(reply("OKAY","")),sent,REMOTE,(n,t)->{throw new InterruptedIOException();}));
         assertFalse(new String(sent.toByteArray(),StandardCharsets.ISO_8859_1).contains("DONE"));
     }
+    @Test public void shellRequiresUniqueCompletionMarker() throws Exception {
+        String m="WATCHTRANSFER_ab";
+        assertEquals("Success",TransferCore.readShell(new ByteArrayInputStream(("Success\r\n"+m+":0\r\n").getBytes(StandardCharsets.UTF_8)),m));
+        assertFalse(TransferCore.installSucceeded(TransferCore.readShell(new ByteArrayInputStream(("Success\n"+m+":1\n").getBytes(StandardCharsets.UTF_8)),m)));
+        assertThrows(IOException.class,()->TransferCore.readShell(new ByteArrayInputStream("Success".getBytes(StandardCharsets.UTF_8)),m));
+    }
     @Test public void friendlyErrorsDoNotRecommendDeletingApps() {
         assertTrue(TransferCore.explain("INSTALL_FAILED_UPDATE_INCOMPATIBLE").contains("different key"));
         assertTrue(TransferCore.explain("INSTALL_FAILED_VERSION_DOWNGRADE").contains("newer"));

@@ -32,6 +32,9 @@ public class Smoke {
         throwsIO(()->TransferCore.push(new ByteArrayInputStream(bytes),bytes.length,new ByteArrayInputStream(ack.toByteArray()),new ByteArrayOutputStream(),"/bad;",(n,t)->{}));
         ByteArrayOutputStream rejected=new ByteArrayOutputStream();TransferCore.writeHeader(rejected,"FAIL",8);rejected.write("no space".getBytes(StandardCharsets.US_ASCII));
         throwsIO(()->TransferCore.push(new ByteArrayInputStream(bytes),bytes.length,new ByteArrayInputStream(rejected.toByteArray()),new ByteArrayOutputStream(),path,(n,t)->{}));
+        check(TransferCore.readShell(new ByteArrayInputStream("Success\nWATCHTRANSFER_ab:0\n".getBytes(StandardCharsets.UTF_8)),"WATCHTRANSFER_ab").equals("Success"));
+        check(!TransferCore.installSucceeded(TransferCore.readShell(new ByteArrayInputStream("Success\nWATCHTRANSFER_ab:1\n".getBytes(StandardCharsets.UTF_8)),"WATCHTRANSFER_ab")));
+        throwsIO(()->TransferCore.readShell(new ByteArrayInputStream("Success\n".getBytes(StandardCharsets.UTF_8)),"WATCHTRANSFER_ab"));
         System.out.println("PASS: "+checks+" JVM smoke assertions");
     }
 }

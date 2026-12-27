@@ -2,7 +2,7 @@
 
 A phone-first APK installer for Galaxy S24 → Galaxy Watch7 (Wear OS). Original app built around the authenticated wireless ADB protocol. No PC, companion app, account, analytics or cloud upload.
 
-**Status: v0.1.0 development candidate.** Source implementation and protocol tests are provided; 29 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
+**Status: v0.1.0 development candidate.** Source implementation and protocol tests are provided; 32 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
 
 ## Quick start
 

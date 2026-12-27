@@ -64,22 +64,18 @@ final class AdbClient extends AbsAdbConnectionManager {
     @Override protected String getDeviceName() { return "WatchTransfer"; }
 
     String command(String command) throws Exception {
-        try (AdbStream stream = openStream("shell:" + command)) {
-            InputStream in = stream.openInputStream();
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096]; int count;
-            while ((count = in.read(buf)) != -1) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Cancelled");
-                if (count == 0) continue;
-                if (output.size() + count > 65536) throw new IOException("Unexpected response from watch.");
-                output.write(buf, 0, count);
-            }
-            return output.toString(StandardCharsets.UTF_8.name()).trim();
+        // The library's v3.1.1 stream can throw or wait after the peer closes.
+        // A unique completion marker gives us both an end-of-command and an exit status
+        // without relying on ambiguous shell EOF.
+        String marker = "WATCHTRANSFER_" + UUID.randomUUID().toString().replace("-", "");
+        String wrapped = command + "; printf '\\n%s:%s\\n' '" + marker + "' $?";
+        try (AdbStream stream = openStream("shell:" + wrapped)) {
+            return TransferCore.readShell(stream.openInputStream(), marker);
         }
     }
     String identify() throws Exception {
         String features = command("pm list features");
-        if (!features.contains("android.hardware.type.watch")) throw new IOException("This device is not a Wear OS watch. No APK was sent.");
+        if (features.contains("[Watch exit status") || !features.contains("android.hardware.type.watch")) throw new IOException("This device is not a Wear OS watch. No APK was sent.");
         String model = command("getprop ro.product.model");
         String manufacturer = command("getprop ro.product.manufacturer");
         return manufacturer + " " + model;
@@ -99,7 +95,7 @@ final class AdbClient extends AbsAdbConnectionManager {
             if (!TransferCore.installSucceeded(outcome)) throw new IOException(TransferCore.explain(outcome) + "\nWatch response: " + outcome);
             listener.stage("Verifying installation…", -1);
             String path = command("pm path " + packageName);
-            if (!path.startsWith("package:")) throw new IOException("The watch reported success but the installed package could not be verified.");
+            if (!path.startsWith("package:") || path.contains("[Watch exit status")) throw new IOException("The watch reported success but the installed package could not be verified.");
         } finally {
             // No uninstall or destructive recovery, even if an update fails.
             if (isConnected() && !Thread.currentThread().isInterrupted()) {

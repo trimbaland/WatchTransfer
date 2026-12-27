@@ -13,7 +13,7 @@
 
 ## Automated checks
 
-Source tests cover endpoint and 6-digit code validation; exact success parsing; byte-level SEND/DATA/DONE framing and 64 KiB chunk boundary; exact data length; ACK, FAIL and disconnected paths; cancellation and suspicious staging path; error guidance. CI also compiles and lints the Android app. The standalone smoke harness passed 29 assertions using the executor’s Java compiler module. No Android SDK/Gradle is installed in the development executor, so CI is required for Android compilation and lint. These tests do **not** prove TLS pairing, discovery, Android lifecycle or real watch installs.
+Source tests cover endpoint and 6-digit code validation; exact success parsing; byte-level SEND/DATA/DONE framing and 64 KiB chunk boundary; exact data length; ACK, FAIL and disconnected paths; cancellation and suspicious staging path; error guidance. CI also compiles and lints the Android app. The standalone smoke harness passed 32 assertions using the executor’s Java compiler module. No Android SDK/Gradle is installed in the development executor, so CI is required for Android compilation and lint. These tests do **not** prove TLS pairing, discovery, Android lifecycle or real watch installs.
 
 ## Physical-device QA checklist (release blocking)
 
