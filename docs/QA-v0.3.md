@@ -16,3 +16,13 @@ Goal: after first pairing, share or choose a standalone signed APK, then tap **I
 ## Testing
 
 100 local protocol/flow assertions. GitHub Actions runs 19 JVM unit tests, 21 Android instrumentation tests and real Android screenshot/UI smoke. New tests cover late discovery, ambiguous discovery, cancellation, actual search deadline, bounded reconnect, authentication failure, last known address, wrong-identity guard, late/ambiguous pairing and post-install next action. Instrumented watch transport is simulated. Physical S24 + Galaxy Watch7 testing still required; firmware/network-specific behavior cannot be verified in CI. Debug signing is not stable across CI runs. Use trusted private Wi-Fi and trusted APKs.
+
+## Verified build evidence
+
+[GitHub Actions run 52126311536](https://github.com/trimbaland/WatchTransfer/actions/runs/52126311536) (source commit `c00e995cec6f66f7ef4ff1269f62f24f6b718870`) completed successfully in both build and emulator jobs:
+
+- 100/100 standalone JVM assertions and 19/19 JVM unit tests passed.
+- Android instrumentation reported `OK (21 tests)`; screenshot smoke verified fresh launch, pairing dialog, invalid-code validation, 130% text and relaunch. No launcher ANR this run.
+- 0 lint errors, 21 warnings, primarily English strings, target SDK/test dependency versions, backups and upstream self-signed TLS trust handling. Use only on a trusted local network; the dependency is not independently security audited.
+- Built APK archive integrity, signing block, ARM64 native libraries and new workflow strings verified. SHA-256 `2e852f46be514d7406420d5dfc5bc9cde001762724cb0acf467ba93dab80c6f3`.
+- Physical phone and watch pairing, discovery and installation remain release gates (see QA.md). Debug signing is still per-build; establish a stable private signing key for seamless future upgrades.
