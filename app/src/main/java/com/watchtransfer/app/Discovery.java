@@ -84,9 +84,10 @@ final class Discovery {
     private void unregister(NsdManager.ServiceInfoCallback c){try{nsd.unregisterServiceInfoCallback(c);}catch(Exception ignored){}}
     private void track(String key,NsdServiceInfo info,String type,int gen,int attempt){
         if(!running||generation!=gen||!visible.containsKey(key)||tracking.containsKey(key))return;
-        NsdManager.ServiceInfoCallback listener=new NsdManager.ServiceInfoCallback(){
+        var listener=new NsdManager.ServiceInfoCallback(){
             private boolean current(){return running&&generation==gen&&tracking.get(key)==this;}
-            @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode){
+            @Override public void onServiceInfoCallbackRegistrationFailed(int errorCode){registrationFailed();}
+            void registrationFailed(){
                 if(!current())return;tracking.remove(key);found.remove(key);publish();
                 if(attempt<2)main.postDelayed(()->track(key,info,type,gen,attempt+1),700L*(attempt+1));
             }
@@ -99,7 +100,7 @@ final class Discovery {
         };
         tracking.put(key,listener);
         try{nsd.registerServiceInfoCallback(info,main::post,listener);}
-        catch(Exception ignored){listener.onServiceInfoCallbackRegistrationFailed(-1);}
+        catch(Exception ignored){listener.registrationFailed();}
     }
     /** getHost() may return IPv6 even when IPv4 is also advertised. Never
      * discard the usable IPv4 address or guess a port. */
