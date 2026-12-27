@@ -35,6 +35,11 @@ public class Smoke {
         check(TransferCore.readShell(new ByteArrayInputStream("Success\nWATCHTRANSFER_ab:0\n".getBytes(StandardCharsets.UTF_8)),"WATCHTRANSFER_ab").equals("Success"));
         check(!TransferCore.installSucceeded(TransferCore.readShell(new ByteArrayInputStream("Success\nWATCHTRANSFER_ab:1\n".getBytes(StandardCharsets.UTF_8)),"WATCHTRANSFER_ab")));
         throwsIO(()->TransferCore.readShell(new ByteArrayInputStream("Success\n".getBytes(StandardCharsets.UTF_8)),"WATCHTRANSFER_ab"));
+        var generator=java.security.KeyPairGenerator.getInstance("RSA");generator.initialize(2048);var pair=generator.generateKeyPair();
+        var retained=new RetainedRsaKey((java.security.interfaces.RSAPrivateCrtKey)pair.getPrivate());
+        retained.destroy();check(!retained.isDestroyed());
+        var signature=java.security.Signature.getInstance("SHA256withRSA");signature.initSign(retained);signature.update(bytes);byte[] signed=signature.sign();
+        signature.initVerify(pair.getPublic());signature.update(bytes);check(signature.verify(signed));
         System.out.println("PASS: "+checks+" JVM smoke assertions");
     }
 }

@@ -4,5 +4,5 @@ cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
-"${compiler[@]}" -source 17 -target 17 -d "$tmp" app/src/main/java/com/watchtransfer/app/TransferCore.java tests/Smoke.java
+"${compiler[@]}" -source 17 -target 17 -d "$tmp" app/src/main/java/com/watchtransfer/app/TransferCore.java app/src/main/java/com/watchtransfer/app/RetainedRsaKey.java tests/Smoke.java
 java -cp "$tmp" com.watchtransfer.app.Smoke

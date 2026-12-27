@@ -50,7 +50,7 @@ final class AdbClient extends AbsAdbConnectionManager {
         try (DataInputStream in = new DataInputStream(new FileInputStream(identity))) {
             int length = in.readInt();
             if (length < 1 || length > 8192) throw new IOException("Invalid saved key.");
-            key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(TransferCore.readExact(in, length)));
+            key = new RetainedRsaKey((java.security.interfaces.RSAPrivateCrtKey) KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(TransferCore.readExact(in, length))));
             length = in.readInt();
             if (length < 1 || length > 8192) throw new IOException("Invalid saved certificate.");
             certificate = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(TransferCore.readExact(in, length)));

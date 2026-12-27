@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private Button findBtn, pairBtn, manualBtn, chooseBtn, sendBtn, cancelBtn;
     private ProgressBar progress;
     private File apk;
+    private EditText pendingPairAddress;
     private String packageName="", label="", version="", model="";
     private TransferCore.Endpoint selected;
     private String selectedService="";
@@ -53,7 +54,13 @@ public final class MainActivity extends Activity {
         super.onCreate(state); prefs=getSharedPreferences("watch",MODE_PRIVATE);
         paired=prefs.getBoolean("paired",false);
         buildUi();
-        discovery=new Discovery(this, d -> { devices=d; refreshWatch(); });
+        discovery=new Discovery(this, d -> {
+            devices=d;refreshWatch();
+            if(pendingPairAddress!=null&&pendingPairAddress.getText().length()==0) {
+                var pairOptions=d.stream().filter(x->x.type().equals(Discovery.PAIR)).collect(java.util.stream.Collectors.toList());
+                if(pairOptions.size()==1)pendingPairAddress.setText(pairOptions.get(0).endpoint().toString());
+            }
+        });
         if (state!=null) {
             String file=state.getString("apk");
             if(file!=null) {
@@ -185,13 +192,14 @@ public final class MainActivity extends Activity {
         LinearLayout layout=dialogBody();
         add(layout,text("On the watch: Wireless debugging → Pair new device. Leave the pairing screen open.",15,INK,false),0);
         EditText address=field("Pairing IP:port",options.size()==1?options.get(0).endpoint().toString():"",InputType.TYPE_CLASS_TEXT);
-        add(layout,address,10);
+        add(layout,address,10);pendingPairAddress=address;
         if(options.size()>1) {
             Button pick=button("Choose discovered pairing address",false,()->new AlertDialog.Builder(this).setItems(options.stream().map(x->x.endpoint().toString()).toArray(String[]::new),(d,i)->address.setText(options.get(i).endpoint().toString())).show());add(layout,pick,5);
         }
         EditText code=field("6-digit pairing code","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);add(layout,code,7);
         add(layout,text("This address is for pairing only. The connection port is different.",13,MUTED,false),9);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Pair your watch").setView(layout).setNegativeButton("Cancel",null).setPositiveButton("Pair",null).create();
+        dialog.setOnDismissListener(d->pendingPairAddress=null);
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
             try {
                 var ep=TransferCore.Endpoint.parse(address.getText().toString());String pin=code.getText().toString();
@@ -336,11 +344,15 @@ public final class MainActivity extends Activity {
     private void forget() {
         if(busy){toast("Finish the current operation first.");return;}
         new AlertDialog.Builder(this).setTitle("Forget this watch?")
-            .setMessage("This removes WatchTransfer’s saved pairing key. Also remove WatchTransfer from the paired devices list on the watch if you want to revoke access.")
+            .setMessage("This removes WatchTransfer’s saved pairing key and closes the app. Reopen it to pair again. Also remove WatchTransfer from the paired devices list on your watch.")
             .setNegativeButton("Cancel",null).setPositiveButton("Forget",(d,w)->{
                 File identity=new File(getNoBackupFilesDir(),"adb-identity.bin");
                 if(identity.exists()&&!identity.delete()){toast("Could not remove saved key.");return;}
-                prefs.edit().remove("service").remove("model").remove("paired").apply();paired=false;selected=null;selectedService="";model="";refreshWatch();toast("Pairing forgotten.");
+                prefs.edit().remove("service").remove("model").remove("paired").commit();
+                // The upstream TLS context retains the original key until the process ends.
+                // Restart explicitly rather than inadvertently using the forgotten key.
+                paired=false;selected=null;selectedService="";model="";
+                finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());
             }).show();
     }
 }
