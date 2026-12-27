@@ -8,7 +8,7 @@ public class WatchFlowTest {
     @Test public void completeActionMatrix(){
         for(int mask=0;mask<16;mask++){
             boolean busy=(mask&1)!=0,paired=(mask&2)!=0,apk=(mask&4)!=0,ready=(mask&8)!=0;
-            WatchFlow.Action expected=busy?WatchFlow.Action.BUSY:!paired?WatchFlow.Action.PAIR:!apk?WatchFlow.Action.CHOOSE:!ready?WatchFlow.Action.FIND:WatchFlow.Action.INSTALL;
+            WatchFlow.Action expected=busy?WatchFlow.Action.BUSY:!paired?WatchFlow.Action.PAIR:!apk?WatchFlow.Action.CHOOSE:ready?WatchFlow.Action.NEXT:WatchFlow.Action.INSTALL;
             assertEquals(expected,WatchFlow.next(busy,paired,apk,ready));
         }
     }
@@ -59,6 +59,25 @@ public class WatchFlowTest {
         Operation late=new Operation(0);late.startInstall();late.cancel();
         assertTrue(late.installStarted());assertTrue(WatchFlow.cancelledMessage(true).contains("may have started"));
         assertThrows(java.io.InterruptedIOException.class,late::check);
+    }
+    @Test public void cachedAddressOnlyAfterVerifiedSerial(){
+        assertNull(WatchFlow.savedEndpoint("192.168.1.8",1111,"saved",""));
+        assertNull(WatchFlow.savedEndpoint("8.8.8.8",1111,"saved","SERIAL"));
+        assertNull(WatchFlow.savedEndpoint("192.168.1.8",0,"saved","SERIAL"));
+        assertEquals(c("saved","192.168.1.8",1111),WatchFlow.savedEndpoint("192.168.1.8",1111,"saved","SERIAL"));
+    }
+    @Test public void retryOnlyOneConnectionFailure(){
+        var network=new java.net.ConnectException("Connection refused");
+        assertTrue(WatchFlow.reconnectAllowed(1,true,false,false,network));
+        assertTrue(WatchFlow.reconnectAllowed(1,true,false,false,new java.net.SocketTimeoutException()));
+        assertFalse(WatchFlow.reconnectAllowed(2,true,false,false,network));
+        assertFalse(WatchFlow.reconnectAllowed(1,false,false,false,network));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,true,false,network));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,false,true,network));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new java.io.IOException("Unauthorized")));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new javax.net.ssl.SSLException("Handshake failed")));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new java.io.InterruptedIOException("Cancelled")));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new IllegalStateException("Unexpected library state")));
     }
     @Test public void packageAndExactVersionAreRequired(){
         assertTrue(TransferCore.versionVerified("package:com.test.app versionCode:123\n","com.test.app",123));

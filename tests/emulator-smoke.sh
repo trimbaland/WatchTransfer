@@ -2,14 +2,14 @@
 set -euo pipefail
 mkdir -p emulator-evidence
 adb wait-for-device
-adb install -r WatchTransfer-v0.2.0-debug.apk
+adb install -r WatchTransfer-v0.3.0-debug.apk
 adb install -r WatchTransfer-instrumentation.apk
 adb shell am instrument -w -r com.watchtransfer.app.test/androidx.test.runner.AndroidJUnitRunner | tee emulator-evidence/instrumentation.txt
-grep -F 'OK (10 tests)' emulator-evidence/instrumentation.txt
+grep -F 'OK (21 tests)' emulator-evidence/instrumentation.txt
 adb shell pm clear com.watchtransfer.app >/dev/null
 adb shell am start -W -n com.watchtransfer.app/.MainActivity
 sleep 2
-dump() {
+capture() {
   adb shell uiautomator dump /sdcard/wt-ui.xml >/dev/null
   adb pull /sdcard/wt-ui.xml "emulator-evidence/$1.xml" >/dev/null
   adb exec-out screencap -p > "emulator-evidence/$1.png"
@@ -34,6 +34,24 @@ PY
 )"
   adb shell input tap $xy
   sleep 1
+}
+# If the emulator's unrelated system launcher freezes (seen in v0.2),
+# retain evidence and dismiss that specific system dialog only. Never suppress
+# WatchTransfer ANRs, crashes or a missing app control.
+dump() {
+  capture "$1"
+  if python3 - "$1" <<'PYQA'
+import sys,xml.etree.ElementTree as ET
+nodes=list(ET.parse("emulator-evidence/"+sys.argv[1]+".xml").iter("node"))
+sys.exit(0 if any(n.get("package")=="android" and n.get("text")=="Pixel Launcher isn't responding" for n in nodes) else 1)
+PYQA
+  then
+    echo "Emulator Pixel Launcher ANR; retaining system dialog evidence"
+    cp "emulator-evidence/$1.png" "emulator-evidence/$1-launcher-anr.png"
+    cp "emulator-evidence/$1.xml" "emulator-evidence/$1-launcher-anr.xml"
+    tap_text "emulator-evidence/$1.xml" "Close app"
+    capture "$1"
+  fi
 }
 dump home
 assert_text emulator-evidence/home.xml "Pair my watch"

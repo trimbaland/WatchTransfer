@@ -43,7 +43,7 @@ public class Smoke {
         // Exhaustive action matrix and discovery/reconnect permutations.
         for(int mask=0;mask<16;mask++){
             boolean busy=(mask&1)!=0,paired=(mask&2)!=0,apk=(mask&4)!=0,ready=(mask&8)!=0;
-            var expected=busy?WatchFlow.Action.BUSY:!paired?WatchFlow.Action.PAIR:!apk?WatchFlow.Action.CHOOSE:!ready?WatchFlow.Action.FIND:WatchFlow.Action.INSTALL;
+            var expected=busy?WatchFlow.Action.BUSY:!paired?WatchFlow.Action.PAIR:!apk?WatchFlow.Action.CHOOSE:ready?WatchFlow.Action.NEXT:WatchFlow.Action.INSTALL;
             check(WatchFlow.next(busy,paired,apk,ready)==expected);
         }
         var old=new WatchFlow.Candidate("watch",new TransferCore.Endpoint("192.168.1.8",4000));
@@ -65,6 +65,18 @@ public class Smoke {
         check(!TransferCore.versionVerified("package:com.example.app versionCode:42\n[Watch exit status 1]","com.example.app",42));
         Operation cancelled=new Operation(0);check(cancelled.cancel());check(!cancelled.cancel());throwsIO(cancelled::startInstall);check(!cancelled.installStarted());
         Operation late=new Operation(0);late.startInstall();late.cancel();check(late.installStarted());throwsIO(late::check);
+        check(WatchFlow.savedEndpoint("192.168.1.8",5000,"watch","serial").endpoint().port()==5000);
+        check(WatchFlow.savedEndpoint("192.168.1.8",5000,"watch","")==null);
+        check(WatchFlow.savedEndpoint("8.8.8.8",5000,"watch","serial")==null);
+        check(WatchFlow.savedEndpoint("192.168.1.8",0,"watch","serial")==null);
+        var network=new java.net.ConnectException("Connection refused");
+        check(WatchFlow.reconnectAllowed(1,true,false,false,network));
+        check(!WatchFlow.reconnectAllowed(2,true,false,false,network));
+        check(!WatchFlow.reconnectAllowed(1,false,false,false,network));
+        check(!WatchFlow.reconnectAllowed(1,true,true,false,network));
+        check(!WatchFlow.reconnectAllowed(1,true,false,true,network));
+        check(!WatchFlow.reconnectAllowed(1,true,false,false,new IOException("Pairing required")));
+        check(!WatchFlow.reconnectAllowed(1,true,false,false,new javax.net.ssl.SSLException("bad")));
         // Fragmented streams and deterministic protocol sizes around frame boundaries.
         for(int len:new int[]{1,7,4096,65535,65536,65537,131072,131073}){
             byte[] sample=new byte[len];new Random(len).nextBytes(sample);

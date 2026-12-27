@@ -2,16 +2,16 @@
 
 A phone-first APK installer for Galaxy S24 → Galaxy Watch7 (Wear OS). Original app built around the authenticated wireless ADB protocol. No PC, companion app, account, analytics or cloud upload.
 
-**Status: v0.2.0 development candidate.** Source implementation and protocol tests are provided; 89 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
+**Status: v0.3.0 development candidate.** Source implementation and protocol tests are provided; 100 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
 
 ## Quick start
 
 1. Install the WatchTransfer Android APK on the phone.
 2. On the watch, enable Developer options: Settings → About watch → Software information → tap Software version repeatedly. Open Developer options and enable ADB debugging and Wireless debugging. Allow the network.
 3. On both devices, use the same trusted Wi-Fi. On the watch, open **Pair new device**. On the phone tap **Pair my watch**; enter the six-digit code. Enter the pairing address manually only if one pairing service is not discovered automatically.
-4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address; use **Find my watch** if necessary. Use **More options → Enter connection address** with this screen's IP:port only if discovery fails.
-5. Choose a standalone watch APK (or share from Files to WatchTransfer). **Install on watch** (one tap after pairing and choosing the APK), and wait for **Installed on your watch**.
-6. Turn wireless debugging off when done. Next time only enable it and discover the refreshed connection address; pair again only if pairing was revoked.
+4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address. You do not need to wait for discovery before tapping Install. Use **More options → Enter connection address** with this screen's IP:port only if automatic reconnection fails.
+5. Choose a standalone watch APK (or share from Files to WatchTransfer). Tap **Install on watch** once. It discovers the watch automatically, tries the last verified address if discovery is slow, and retries a transient connection failure once before sending the APK. Wait for **Installed on your watch**. After verification, the main button becomes **Choose another APK**.
+6. Turn wireless debugging off when done. Next time only enable it and tap Install on watch with the next APK; pair again only if pairing was revoked.
 
 If there is more than one discovered target, select the address shown on your own watch. An unknown target is never chosen just because it is first in the list. Manual IPv4 fallback supports common private networks; IPv6-only and public IPs are out of scope.
 
@@ -37,7 +37,7 @@ Use the APK artifact from a **successful** run, not just a source commit. CI deb
 - Watch-only feature check before transfer; no arbitrary command UI.
 - Cancel is best effort; if Android began installing, the final state can be uncertain. Check the watch before retrying.
 
-Read [design and test plan](docs/QA.md) and [third-party notes](app/src/main/assets/third-party-notices.txt).
+Read [v0.3 simplification and QA plan](docs/QA-v0.3.md), [design and test plan](docs/QA.md) and [third-party notes](app/src/main/assets/third-party-notices.txt).
 
 ## Boundaries
 
