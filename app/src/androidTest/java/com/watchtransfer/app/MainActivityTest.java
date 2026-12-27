@@ -116,8 +116,14 @@ public class MainActivityTest {
         launch();assertEquals("Choose APK",label("primary"));assertEquals("No APK selected",label("apk-title"));
     }
     private void shareFixture(String path){
-        scenario.onActivity(a->a.onNewIntent(new Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
-            .putExtra(Intent.EXTRA_STREAM,android.net.Uri.parse("content://com.watchtransfer.app.test.fixture"+path))));
+        scenario.onActivity(a->{
+            // Inject the share through the production handler, keeping ActivityScenario's
+            // launch intent intact so its lifecycle monitor can close the activity.
+            Intent launch=a.getIntent();
+            try{a.onNewIntent(new Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
+                .putExtra(Intent.EXTRA_STREAM,android.net.Uri.parse("content://com.watchtransfer.app.test.fixture"+path)));}
+            finally{a.setIntent(launch);}
+        });
     }
     private static final class FakeTransport implements WatchTransport{
         volatile int pairs,installs,port;volatile long versionCode;volatile String pkg;volatile boolean failInstall,blockInstall;

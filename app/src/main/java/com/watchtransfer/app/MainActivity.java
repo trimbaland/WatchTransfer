@@ -127,7 +127,7 @@ public final class MainActivity extends Activity {
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=text("WatchTransfer",28,INK,true);
         header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        options=button("⋮",false,this::showOptions);options.setTextSize(24);options.setContentDescription("More options");options.setTag("options");
+        options=button("⋮",false,this::showOptions);options.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,24);options.setPadding(0,0,0,0);options.setGravity(Gravity.CENTER);options.setContentDescription("More options");options.setTag("options");
         header.addView(options,new LinearLayout.LayoutParams(dp(52),dp(52)));add(body,header,0);
 
         LinearLayout watch=card();add(body,watch,20);
