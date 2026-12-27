@@ -17,7 +17,7 @@ If there is more than one discovered target, select the address shown on your ow
 
 ## Build
 
-GitHub Actions builds and lints the debug app, runs pure workflow and Robolectric Android UI tests, and attempts a real emulator smoke test. See the [Actions tab](https://github.com/trimbaland/WatchTransfer/actions). On a local machine with JDK 17, SDK 35 and Gradle 8.10.2:
+GitHub Actions builds and lints the debug app, runs pure workflow and instrumented Android UI tests, and attempts a real emulator smoke test. See the [Actions tab](https://github.com/trimbaland/WatchTransfer/actions). On a local machine with JDK 17, SDK 35 and Gradle 8.10.2:
 
 ```sh
 bash tests/run-smoke.sh

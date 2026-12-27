@@ -14,11 +14,11 @@
 | Medium | Missing identity file could still appear paired; APK was lost if process restarted | Check identity file; persist selected verified APK metadata against temporary cache file; retain selection if replacement fails |
 | Medium | Untrusted or broken APK could reach transfer | Validate standalone signed archive, reject self APK; confirm Android package and version on watch. This is structural validation, not malware detection |
 | Medium | Rapid progress events filled main-thread queue | Update heartbeat every chunk, post only distinct stage/percent |
-| Low | No direct Android UI regression suite | Add Robolectric tests using narrow fake transport; real-emulator launch/dialog/font/relaunch smoke workflow |
+| Low | No direct Android UI regression suite | Add instrumented Android tests using a narrow fake transport; real-emulator launch/dialog/font/relaunch smoke workflow |
 
 ## Test evidence and boundaries
 
-Local standalone smoke tests exercise 89 assertions: protocol framing, fragmented ACKs, boundaries, exact success/error markers, action matrix, endpoint matching, identity matching, cancellation and exact version validation. Real Android source compilation and tests run in GitHub Actions. Robolectric exercises actual Activity views with a fake transport (not real ADB). Emulator smoke uses a real Android OS, but no Galaxy Watch. Record CI results per revision; no claim of hardware validation from fake transport.
+Local standalone smoke tests exercise 89 assertions: protocol framing, fragmented ACKs, boundaries, exact success/error markers, action matrix, endpoint matching, identity matching, cancellation and exact version validation. Real Android source compilation and tests run in GitHub Actions. Instrumented Android tests exercise actual Activity views with a fake transport (not real ADB). Emulator smoke uses a real Android OS, but no Galaxy Watch. Record CI results per revision; no claim of hardware validation from fake transport.
 
 ## User journeys
 - New user: one action **Pair my watch** → open pairing on watch → enter code → main wireless debugging screen → **Choose APK** → **Install on watch**.

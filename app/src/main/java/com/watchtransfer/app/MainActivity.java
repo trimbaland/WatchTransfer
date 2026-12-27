@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
     private Button pairAddressButton;
     private boolean pairManualOpened,pairPickedManually;
     private WatchTransport.Factory factory=()->new AdbClient(this);
-    private AlertDialog findDialog;
+    private AlertDialog findDialog,pairDialog;
     private final Runnable watchdog=new Runnable(){
         @Override public void run(){
             Operation job=active;if(job==null||destroyed)return;
@@ -258,7 +258,7 @@ public final class MainActivity extends Activity {
         updatePairAddress();
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Pair your Galaxy Watch").setView(l)
             .setNeutralButton("Setup help",(d,w)->help()).setNegativeButton("Cancel",null).setPositiveButton("Pair",null).create();
-        dialog.setOnDismissListener(d->{pairAddress=null;pairAddressStatus=null;pairManual=null;pairAddressButton=null;});
+        pairDialog=dialog;dialog.setOnDismissListener(d->{pairDialog=null;pairAddress=null;pairAddressStatus=null;pairManual=null;pairAddressButton=null;});
         dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{
             String pin=code.getText().toString();
             if(!TransferCore.validCode(pin)){code.setError("Enter all six digits");return;}
@@ -448,5 +448,6 @@ public final class MainActivity extends Activity {
     }
     private void restartApp(){finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}
     // Package-private dependency substitution; not reachable from intents or UI.
-    void setTransportFactoryForTest(WatchTransport.Factory f){factory=f;}
+    void setTransportFactoryForTest(WatchTransport.Factory f){factory=f;discovery.stop();}
+    AlertDialog pairingDialogForTest(){return pairDialog;}
 }

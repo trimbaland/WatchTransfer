@@ -3,6 +3,10 @@ set -euo pipefail
 mkdir -p emulator-evidence
 adb wait-for-device
 adb install -r WatchTransfer-v0.2.0-debug.apk
+adb install -r WatchTransfer-instrumentation.apk
+adb shell am instrument -w -r com.watchtransfer.app.test/androidx.test.runner.AndroidJUnitRunner | tee emulator-evidence/instrumentation.txt
+grep -F 'OK (8 tests)' emulator-evidence/instrumentation.txt
+adb shell pm clear com.watchtransfer.app >/dev/null
 adb shell am start -W -n com.watchtransfer.app/.MainActivity
 sleep 2
 dump() {
@@ -13,7 +17,7 @@ dump() {
 assert_text(){
   python3 - "$1" "$2" <<'PY'
 import sys,xml.etree.ElementTree as ET
-r=ET.parse(sys.argv[1]); assert any(n.get("text")==sys.argv[2] for n in r.iter("node")),sys.argv[2]
+r=ET.parse(sys.argv[1]); assert any((n.get("text") or "").casefold()==sys.argv[2].casefold() for n in r.iter("node")),sys.argv[2]
 PY
 }
 tap_text(){
@@ -21,7 +25,7 @@ tap_text(){
   xy="$(python3 - "$1" "$2" <<'PY'
 import sys,re,xml.etree.ElementTree as ET
 for n in ET.parse(sys.argv[1]).iter("node"):
-    if n.get("text")==sys.argv[2]:
+    if (n.get("text") or "").casefold()==sys.argv[2].casefold():
         a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds")))
         print((a+c)//2,(b+d)//2)
         break
