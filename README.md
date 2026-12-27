@@ -2,14 +2,14 @@
 
 A phone-first APK installer for Galaxy S24 → Galaxy Watch7 (Wear OS). Original app built around the authenticated wireless ADB protocol. No PC, companion app, account, analytics or cloud upload.
 
-**Status: v0.3.0 development candidate.** Source implementation and protocol tests are provided; 100 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
+**Status: v0.4.0 development candidate.** Source implementation and protocol tests are provided; 118 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
 
 ## Quick start
 
 1. Install the WatchTransfer Android APK on the phone.
 2. On the watch, enable Developer options: Settings → About watch → Software information → tap Software version repeatedly. Open Developer options and enable ADB debugging and Wireless debugging. Allow the network.
 3. On both devices, use the same trusted Wi-Fi. On the watch, open **Pair new device**. On the phone tap **Pair my watch**; enter the six-digit code. Enter the pairing address manually only if one pairing service is not discovered automatically.
-4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address. You do not need to wait for discovery before tapping Install. Use **More options → Enter connection address** with this screen's IP:port only if automatic reconnection fails.
+4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address. You do not need to wait for discovery before tapping Install. If automatic reconnection fails, the app offers **Enter watch address** directly. Use the IP:port on that main screen.
 5. Choose a standalone watch APK (or share from Files to WatchTransfer). Tap **Install on watch** once. It discovers the watch automatically, tries the last verified address if discovery is slow, and retries a transient connection failure once before sending the APK. Wait for **Installed on your watch**. After verification, the main button becomes **Choose another APK**.
 6. Turn wireless debugging off when done. Next time only enable it and tap Install on watch with the next APK; pair again only if pairing was revoked.
 
@@ -24,7 +24,7 @@ bash tests/run-smoke.sh
 gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-Use the APK artifact from a **successful** run, not just a source commit. CI debug APKs can be signed differently on different runs: an update could require removing the previous debug build, which also removes its pairing and install history. Use a stable privately held signing key before regular updates. Never commit a keystore.
+Use the APK artifact from a **successful** run, not just a source commit. CI debug APKs can be signed differently on different runs: an update could require removing the previous debug build, which also removes its pairing and install history. Use the [permanent signing workflow](docs/SIGNING.md) before regular updates. Never commit a keystore.
 
 ## Why this app is different
 
@@ -35,9 +35,9 @@ Use the APK artifact from a **successful** run, not just a source commit. CI deb
 - Safe update via `pm install -r`; no automatic uninstall, downgrade or data clearing.
 - Plain-language signature, ABI, split package and storage errors.
 - Watch-only feature check before transfer; no arbitrary command UI.
-- Cancel is best effort; if Android began installing, the final state can be uncertain. Check the watch before retrying.
+- Cancel is best effort; if Android began installing, the final state can be uncertain. Tap **Check installation** to query the requested version without resending the APK.
 
-Read [v0.3 simplification and QA plan](docs/QA-v0.3.md), [design and test plan](docs/QA.md) and [third-party notes](app/src/main/assets/third-party-notices.txt).
+Read [v0.4 recovery and QA](docs/QA-v0.4.md), [v0.3 simplification and QA plan](docs/QA-v0.3.md), [design and test plan](docs/QA.md) and [third-party notes](app/src/main/assets/third-party-notices.txt).
 
 ## Boundaries
 

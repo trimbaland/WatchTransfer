@@ -1,4 +1,8 @@
 plugins { id 'com.android.application' }
+
+// Release keystore is never part of the source tree. The workflow supplies its private temporary path.
+def releaseStore = System.getenv('WATCHTRANSFER_SIGNING_KEYSTORE')
+def releasePassword = System.getenv('WATCHTRANSFER_SIGNING_PASSWORD')
 android {
     namespace 'com.watchtransfer.app'
     compileSdk 35
@@ -6,10 +10,26 @@ android {
         applicationId 'com.watchtransfer.app'
         minSdk 34
         targetSdk 34
-        versionCode 3
-        versionName '0.3.0'
+        versionCode 4
+        versionName '0.4.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    signingConfigs {
+        if (releaseStore && releasePassword) {
+            release {
+                storeFile file(releaseStore)
+                storeType 'PKCS12'
+                storePassword releasePassword
+                keyAlias 'watchtransfer'
+                keyPassword releasePassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (releaseStore && releasePassword) signingConfig signingConfigs.release
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

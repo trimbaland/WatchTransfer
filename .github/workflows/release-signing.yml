@@ -1,0 +1,48 @@
+name: Sign a private WatchTransfer release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-release:
+    # Never expose permanent signing credentials to unreviewed PR code.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+          log-accepted-android-sdk-licenses: false
+      - name: Sign and verify with user's permanent key
+        shell: bash
+        env:
+          SIGNING_KEY_B64: ${{ secrets.WATCHTRANSFER_KEYSTORE_BASE64 }}
+          WATCHTRANSFER_SIGNING_PASSWORD: ${{ secrets.WATCHTRANSFER_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY_B64" ] || [ -z "$WATCHTRANSFER_SIGNING_PASSWORD" ]; then
+            echo "Permanent signing not configured. Follow docs/SIGNING.md."
+            exit 1
+          fi
+          umask 077
+          export WATCHTRANSFER_SIGNING_KEYSTORE="$RUNNER_TEMP/watchtransfer-release.p12"
+          trap 'rm -f "$WATCHTRANSFER_SIGNING_KEYSTORE"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 --decode > "$WATCHTRANSFER_SIGNING_KEYSTORE"
+          unset SIGNING_KEY_B64
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk WatchTransfer-v0.4.0.apk
+          sha256sum WatchTransfer-v0.4.0.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WatchTransfer-v0.4.0
+          path: WatchTransfer-v0.4.0.apk

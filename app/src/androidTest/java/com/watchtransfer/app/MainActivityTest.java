@@ -75,7 +75,7 @@ public class MainActivityTest {
         assertEquals(1,fake.installs);assertEquals(45678,fake.port);assertEquals(2,fake.versionCode);assertEquals("com.example.watch",fake.pkg);
         assertTrue(prefs.getString("last","").contains("QA Watch v2"));
         assertEquals("Choose another APK",label("primary"));
-        assertEquals("watchtransfer-qa.apk",prefs.getString("verifiedFile",""));
+        assertEquals("watchtransfer-qa.apk",prefs.getString("verifiedFile",""));assertFalse(prefs.contains("pending_pkg"));
     }
     @Test public void wrongWatchStopsBeforeAnyApkIsSent()throws Exception{
         seedPairing();seedApk();launch();fake.identity=new WatchTransport.Identity("Samsung SM-L310","DIFFERENT");
@@ -85,7 +85,7 @@ public class MainActivityTest {
     @Test public void installFailureNeverClaimsSuccess()throws Exception{
         seedPairing();seedApk();launch();fake.failInstall=true;
         devices(device(Discovery.CONNECT,"saved",50001));click("primary");awaitText("stage","Installation not confirmed");
-        assertFalse(prefs.contains("last"));assertTrue(label("result").contains("different key"));
+        assertFalse(prefs.contains("last"));assertTrue(label("result").contains("different key"));assertEquals("Check installation",label("primary"));assertTrue(prefs.contains("pending_pkg"));
     }
     @Test public void pairAddressArrivesLateAndConnectPortAppearsLater()throws Exception{
         seedApk();launch();click("primary");devices(device(Discovery.PAIR,"pair",40000));
@@ -99,8 +99,8 @@ public class MainActivityTest {
     @Test public void cancellationDuringInstallNeverWritesSuccess()throws Exception{
         seedPairing();seedApk();launch();fake.blockInstall=true;
         devices(device(Discovery.CONNECT,"saved",50001));click("primary");
-        assertTrue(fake.enteredInstall.await(5,TimeUnit.SECONDS));click("cancel");awaitText("stage","Stopped");
-        assertTrue(label("result").contains("may have started"));assertFalse(prefs.contains("last"));
+        assertTrue(fake.enteredInstall.await(5,TimeUnit.SECONDS));assertTrue(prefs.contains("pending_pkg"));click("cancel");awaitText("stage","Stopped");
+        assertTrue(label("result").contains("Check installation"));assertFalse(prefs.contains("last"));assertTrue(prefs.contains("pending_pkg"));assertEquals("Check installation",label("primary"));
     }
     @Test public void missingIdentityDoesNotPretendPaired()throws Exception{
         seedApk();prefs.edit().putBoolean("paired",true).commit();launch();assertEquals("Pair my watch",label("primary"));
@@ -134,7 +134,7 @@ public class MainActivityTest {
     @Test public void discoveryTimeoutPreservesSelectionAndRequiresNewTap()throws Exception{
         seedPairing();seedApk();launch();scenario.onActivity(a->a.setSearchWaitForTest(350));
         click("primary");awaitText("stage","Watch not found");
-        assertTrue(label("result").contains("pairing are saved"));assertEquals("QA Watch",label("apk-title"));
+        assertTrue(label("result").contains("pairing are saved"));assertEquals("QA Watch",label("apk-title"));assertEquals("Enter watch address",label("recovery"));
         devices(device(Discovery.CONNECT,"saved",50123));assertEquals(0,fake.connects);
         click("primary");awaitText("stage","Installed on your watch");assertEquals(1,fake.installs);
     }
@@ -188,6 +188,79 @@ public class MainActivityTest {
         devices(device(Discovery.CONNECT,"saved",50001));assertEquals("Choose another APK",label("primary"));
         assertEquals(0,fake.installs);
     }
+    private void seedPending()throws Exception{
+        InstallJournal.write(prefs,new PendingInstall("com.example.watch",2,"watchtransfer-qa.apk","QA Watch","v2",
+            "Samsung SM-L310","SERIAL","saved",new TransferCore.Endpoint("192.168.1.8",50001)));
+    }
+    @Test public void interruptedInstallChecksVersionWithoutResending()throws Exception{
+        seedPairing();seedApk();launch();fake.failInstall=true;
+        devices(device(Discovery.CONNECT,"saved",50001));click("primary");awaitText("stage","Installation not confirmed");
+        fake.status=TransferCore.VersionStatus.PRESENT;click("primary");awaitText("stage","Requested version is on your watch");
+        assertEquals(1,fake.installs);assertEquals(1,fake.checks);assertFalse(prefs.contains("pending_pkg"));
+        assertEquals("Choose another APK",label("primary"));assertTrue(prefs.getString("last","").contains("version present"));
+    }
+    @Test public void recoverySurvivesRelaunchAndMissingCachedFile()throws Exception{
+        seedPairing();seedApk();seedPending();new File(context.getCacheDir(),"watchtransfer-qa.apk").delete();launch();
+        assertEquals("Check installation",label("primary"));assertEquals("QA Watch",label("apk-title"));
+        devices(device(Discovery.CONNECT,"saved",50002));fake.status=TransferCore.VersionStatus.PRESENT;
+        click("primary");awaitText("stage","Requested version is on your watch");
+        assertEquals(1,fake.checks);assertEquals(0,fake.installs);assertEquals("Choose APK",label("primary"));
+    }
+    @Test public void missingVersionDoesNotAutomaticallyRetry()throws Exception{
+        seedPairing();seedApk();seedPending();launch();devices(device(Discovery.CONNECT,"saved",50002));
+        fake.status=TransferCore.VersionStatus.NOT_FOUND;click("primary");awaitText("stage","Requested version not found");
+        assertEquals(1,fake.checks);assertEquals(0,fake.installs);assertEquals("Check installation",label("primary"));
+        assertEquals("Retry installation…",label("recovery"));assertTrue(prefs.contains("pending_pkg"));
+    }
+    @Test public void incompleteVersionCheckPreservesRecovery()throws Exception{
+        seedPairing();seedApk();seedPending();launch();devices(device(Discovery.CONNECT,"saved",50002));
+        fake.status=TransferCore.VersionStatus.UNKNOWN;click("primary");awaitText("stage","Installation still unconfirmed");
+        assertEquals(0,fake.installs);assertTrue(prefs.contains("pending_pkg"));assertEquals("Check installation",label("primary"));
+        assertEquals((Integer)View.GONE,read(a->view(a,"recovery").getVisibility()));
+    }
+    @Test public void recoveryRejectsWrongWatchBeforeQuery()throws Exception{
+        seedPairing();seedApk();seedPending();launch();devices(device(Discovery.CONNECT,"saved",50002));
+        fake.identity=new WatchTransport.Identity("Samsung SM-L310","WRONG");click("primary");awaitText("stage","Installation still unconfirmed");
+        assertEquals(0,fake.checks);assertEquals(0,fake.installs);assertTrue(prefs.contains("pending_pkg"));
+    }
+    @Test public void explicitInstallRejectionDoesNotForceVersionCheck()throws Exception{
+        seedPairing();seedApk();launch();fake.rejectInstall=true;
+        devices(device(Discovery.CONNECT,"saved",50001));click("primary");awaitText("stage","Installation rejected");
+        assertEquals("Install on watch",label("primary"));assertFalse(prefs.contains("pending_pkg"));assertTrue(label("result").contains("different key"));
+    }
+    @Test public void interruptedTransferBeforeInstallClearsJournal()throws Exception{
+        seedPairing();seedApk();launch();fake.failTransfer=true;
+        devices(device(Discovery.CONNECT,"saved",50001));click("primary");awaitText("stage","Could not install");
+        assertFalse(prefs.contains("pending_pkg"));assertEquals("Install on watch",label("primary"));
+    }
+    @Test public void newShareDoesNotReplaceUnconfirmedInstall()throws Exception{
+        seedPairing();seedApk();seedPending();launch();shareFixture("/apk");
+        assertEquals("QA Watch",label("apk-title"));assertEquals("Check installation",label("primary"));assertTrue(prefs.contains("pending_pkg"));
+    }
+    @Test public void retryAfterMissingVersionRequiresExplicitConfirmation()throws Exception{
+        seedPairing();seedApk();seedPending();launch();devices(device(Discovery.CONNECT,"saved",50002));
+        fake.status=TransferCore.VersionStatus.NOT_FOUND;click("primary");awaitText("stage","Requested version not found");
+        click("recovery");scenario.onActivity(a->{assertNotNull(a.retryDialogForTest());a.retryDialogForTest().getButton(-2).performClick();});
+        assertEquals(0,fake.installs);assertTrue(prefs.contains("pending_pkg"));
+        click("recovery");scenario.onActivity(a->{a.retryDialogForTest().getButton(-1).performClick();});
+        awaitText("stage","Installed on your watch");assertEquals(1,fake.installs);assertFalse(prefs.contains("pending_pkg"));
+    }
+    @Test public void failedDiscoveryOffersDirectManualInstall()throws Exception{
+        seedPairing();seedApk();launch();scenario.onActivity(a->a.setSearchWaitForTest(350));
+        click("primary");awaitText("stage","Watch not found");click("recovery");
+        scenario.onActivity(a->{AlertDialog d=a.manualDialogForTest();assertNotNull(d);
+            EditText field=d.getWindow().getDecorView().findViewWithTag("manual-address");
+            field.setText("192.168.1.8:50111");d.getButton(-1).performClick();});
+        awaitText("stage","Installed on your watch");assertEquals(1,fake.installs);assertEquals(50111,fake.port);
+    }
+    @Test public void actualActivityRecreationRestoresInterruptedOperation()throws Exception{
+        seedPairing();seedApk();launch();fake.failInstall=true;
+        devices(device(Discovery.CONNECT,"saved",50001));click("primary");awaitText("stage","Installation not confirmed");
+        scenario.recreate();fake=new FakeTransport();scenario.onActivity(a->a.setTransportFactoryForTest(()->fake));
+        assertEquals("Check installation",label("primary"));assertEquals("Previous installation interrupted",label("stage"));
+        devices(device(Discovery.CONNECT,"saved",50002));click("primary");awaitText("stage","Requested version is on your watch");
+        assertEquals(1,fake.checks);assertEquals(0,fake.installs);
+    }
     private void shareFixture(String path){
         scenario.onActivity(a->{
             // Inject the share through the production handler, keeping ActivityScenario's
@@ -199,7 +272,8 @@ public class MainActivityTest {
         });
     }
     private static final class FakeTransport implements WatchTransport{
-        volatile int pairs,installs,port,connects,connectFailures;volatile long versionCode;volatile String pkg;volatile boolean failInstall,blockInstall,authFail;
+        volatile int pairs,installs,port,connects,connectFailures,checks;volatile long versionCode;volatile String pkg;volatile boolean failInstall,blockInstall,authFail,rejectInstall,failTransfer;
+        volatile TransferCore.VersionStatus status=TransferCore.VersionStatus.PRESENT;
         final CountDownLatch enteredInstall=new CountDownLatch(1);
         Identity identity=new Identity("Samsung SM-L310","SERIAL");
         public boolean pair(String host,int port,String code){pairs++;this.port=port;return true;}
@@ -207,11 +281,13 @@ public class MainActivityTest {
         public boolean isConnected(){return true;}
         public Identity identify(){return identity;}
         public void install(File apk,String pkg,long vc,Operation job,Listener listener)throws Exception{
-            installs++;this.pkg=pkg;versionCode=vc;job.startInstall();enteredInstall.countDown();listener.stage("Installing on watch…",-1);
+            installs++;this.pkg=pkg;versionCode=vc;if(failTransfer)throw new IOException("Transfer interrupted");job.startInstall();enteredInstall.countDown();listener.stage("Installing on watch…",-1);
             if(blockInstall)Thread.sleep(10000);
+            if(rejectInstall)throw new WatchTransport.InstallRejected("This version was signed with a different key.");
             if(failInstall)throw new IOException("This version was signed with a different key.");
             job.check();
         }
+        public TransferCore.VersionStatus checkVersion(String pkg,long version){checks++;return status;}
         public void disconnect(){}public void close(){}
     }
 }

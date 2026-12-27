@@ -77,6 +77,21 @@ public class Smoke {
         check(!WatchFlow.reconnectAllowed(1,true,false,true,network));
         check(!WatchFlow.reconnectAllowed(1,true,false,false,new IOException("Pairing required")));
         check(!WatchFlow.reconnectAllowed(1,true,false,false,new javax.net.ssl.SSLException("bad")));
+        var present=TransferCore.VersionStatus.PRESENT;var absent=TransferCore.VersionStatus.NOT_FOUND;var unknownStatus=TransferCore.VersionStatus.UNKNOWN;
+        check(TransferCore.versionStatus("package:com.test.app versionCode:2","com.test.app",2)==present);
+        check(TransferCore.versionStatus("package:com.test.app versionCode:4294967297","com.test.app",4294967297L)==present);
+        check(TransferCore.versionStatus("package:com.test.app versionCode:1","com.test.app",2)==absent);
+        check(TransferCore.versionStatus("package:com.test.app2 versionCode:2","com.test.app",2)==absent);
+        check(TransferCore.versionStatus("","com.test.app",2)==absent);
+        for(String bad:List.of("error","package:com.test.app","package:com.test.app versionCode:2\n[Watch exit status 1]","package:com.test.app versionCode:2\npackage:com.test.app versionCode:1","package:com.test.app versionCode:999999999999999999999"))check(TransferCore.versionStatus(bad,"com.test.app",2)==unknownStatus);
+        check(TransferCore.installRejected("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]\n[Watch exit status 1]"));
+        check(!TransferCore.installRejected("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"));
+        check(!TransferCore.installRejected("Success\n[Watch exit status 1]"));
+        check(!TransferCore.installRejected("Failure [bad]\n[Watch exit status 0]"));
+        check(WatchFlow.next(false,true,false,false,true)==WatchFlow.Action.CHECK);
+        check(WatchFlow.next(false,true,true,true,true)==WatchFlow.Action.CHECK);
+        check(WatchFlow.next(false,false,true,false,true)==WatchFlow.Action.PAIR);
+        check(WatchFlow.next(true,true,true,false,true)==WatchFlow.Action.BUSY);
         // Fragmented streams and deterministic protocol sizes around frame boundaries.
         for(int len:new int[]{1,7,4096,65535,65536,65537,131072,131073}){
             byte[] sample=new byte[len];new Random(len).nextBytes(sample);

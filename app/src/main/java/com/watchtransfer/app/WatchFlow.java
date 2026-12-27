@@ -6,15 +6,19 @@ import java.util.*;
 final class WatchFlow {
     enum Action {
         PAIR("Pair my watch"), CHOOSE("Choose APK"), NEXT("Choose another APK"),
-        INSTALL("Install on watch"), BUSY("Working…");
+        INSTALL("Install on watch"), CHECK("Check installation"), BUSY("Working…");
         final String label; Action(String label){this.label=label;}
     }
     record Candidate(String service, TransferCore.Endpoint endpoint) {
         Candidate { Objects.requireNonNull(service); Objects.requireNonNull(endpoint); }
     }
     static Action next(boolean busy, boolean paired, boolean apkReady, boolean alreadyInstalled) {
+        return next(busy,paired,apkReady,alreadyInstalled,false);
+    }
+    static Action next(boolean busy,boolean paired,boolean apkReady,boolean alreadyInstalled,boolean pending){
         if(busy)return Action.BUSY;
         if(!paired)return Action.PAIR;
+        if(pending)return Action.CHECK;
         if(!apkReady)return Action.CHOOSE;
         if(alreadyInstalled)return Action.NEXT;
         return Action.INSTALL;

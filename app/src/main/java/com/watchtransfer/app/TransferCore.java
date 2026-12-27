@@ -68,6 +68,31 @@ final class TransferCore {
         for(String line:output.split("\r?\n"))if(line.trim().equals(expected))return true;
         return false;
     }
+    /** A completed, parseable package listing can prove presence or absence;
+     * an incomplete or malformed response must never authorize retry. */
+    enum VersionStatus { PRESENT, NOT_FOUND, UNKNOWN }
+    static VersionStatus versionStatus(String output,String packageName,long expectedVersion){
+        if(output==null||packageName==null||!PACKAGE.matcher(packageName).matches()||expectedVersion<0||output.contains("[Watch exit status"))return VersionStatus.UNKNOWN;
+        if(output.isBlank())return VersionStatus.NOT_FOUND;
+        boolean found=false,match=false;
+        for(String line:output.split("\r?\n")){
+            if(line.isBlank())continue;
+            String value=line.trim();
+            if(!value.startsWith("package:")||!value.contains(" versionCode:"))return VersionStatus.UNKNOWN;
+            int sep=value.indexOf(" versionCode:");
+            String pkg=value.substring(8,sep),vc=value.substring(sep+13);
+            if(!PACKAGE.matcher(pkg).matches()||!vc.matches("[0-9]+"))return VersionStatus.UNKNOWN;
+            long code;try{code=Long.parseLong(vc);}catch(NumberFormatException e){return VersionStatus.UNKNOWN;}
+            if(pkg.equals(packageName)){if(found)return VersionStatus.UNKNOWN;found=true;match=code==expectedVersion;}
+        }
+        return match?VersionStatus.PRESENT:VersionStatus.NOT_FOUND;
+    }
+    static boolean installRejected(String response){
+        if(response==null)return false;
+        // Only an explicit package-manager rejection with completed nonzero
+        // shell exit status proves it did not report success.
+        return response.matches("(?s)^Failure \\[.+\\]\\s*\\[Watch exit status [1-9][0-9]{0,2}\\]$");
+    }
     static boolean installSucceeded(String result) {
         return result != null && result.trim().equals("Success");
     }

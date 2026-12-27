@@ -97,14 +97,15 @@ final class AdbClient extends AbsAdbConnectionManager implements WatchTransport 
             operation.startInstall();
             listener.stage("Installing on watch…", -1);
             String outcome = command("pm install -r " + remote);
-            if (!TransferCore.installSucceeded(outcome)) throw new IOException(TransferCore.explain(outcome) + "\nWatch response: " + outcome);
+            if (!TransferCore.installSucceeded(outcome)){
+                String message=TransferCore.explain(outcome)+"\nWatch response: "+outcome;
+                if(TransferCore.installRejected(outcome))throw new WatchTransport.InstallRejected(message);
+                throw new IOException(message);
+            }
             operation.check();
             listener.stage("Verifying installation…", -1);
-            String path = command("pm path " + packageName);
-            if (!path.startsWith("package:") || path.contains("[Watch exit status")) throw new IOException("Android reported success but the installed package could not be verified.");
-            String installed=command("pm list packages --show-versioncode "+packageName);
-            if(!TransferCore.versionVerified(installed,packageName,versionCode))
-                throw new IOException("Android reported success, but the exact version could not be verified. Check the watch before retrying.");
+            if(checkVersion(packageName,versionCode)!=TransferCore.VersionStatus.PRESENT)
+                throw new IOException("Android reported success, but the requested version could not be verified.");
         } finally {
             // No uninstall or destructive recovery, even if an update fails.
             if (!operation.cancelled() && isConnected() && !Thread.currentThread().isInterrupted()) {
@@ -112,4 +113,15 @@ final class AdbClient extends AbsAdbConnectionManager implements WatchTransport 
             }
         }
     }
+    @Override public TransferCore.VersionStatus checkVersion(String packageName,long versionCode)throws Exception{
+        if(!TransferCore.PACKAGE.matcher(packageName).matches()||versionCode<0)throw new IOException("Invalid package metadata.");
+        String installed=command("pm list packages --show-versioncode "+packageName);
+        TransferCore.VersionStatus status=TransferCore.versionStatus(installed,packageName,versionCode);
+        if(status==TransferCore.VersionStatus.PRESENT){
+            String path=command("pm path "+packageName);
+            if(!path.startsWith("package:")||path.contains("[Watch exit status"))return TransferCore.VersionStatus.UNKNOWN;
+        }
+        return status;
+    }
+
 }

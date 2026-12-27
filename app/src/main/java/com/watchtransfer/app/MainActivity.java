@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout body,statusPanel,apkCard;
     private TextView watchTitle,watchDetail,fileTitle,fileDetail,stageText,resultText,recentText;
-    private Button action,options,changeApk,cancelBtn;
+    private Button action,options,changeApk,cancelBtn,recoveryBtn;
     private ProgressBar progress;
     private File apk;
     private long versionCode=-1;
@@ -38,7 +38,8 @@ public final class MainActivity extends Activity {
     private int connectionAttempts,savedPort;
     private String lastVerifiedFile="";
     private long searchGeneration,searchWaitMs=DISCOVERY_WAIT_MS;
-    private boolean testTransport;
+    private boolean testTransport,checkMissing,journalCorrupt;
+    private volatile PendingInstall pending;
     private WatchFlow.Candidate manual,selected;
     private volatile Operation active;
     private volatile WatchTransport transport;
@@ -51,9 +52,9 @@ public final class MainActivity extends Activity {
     private LinearLayout pairManual;
     private Button pairAddressButton;
     private boolean pairManualOpened,pairPickedManually;
-    private EditText pairCode;private String pendingPairCode="";
+    private EditText pairCode;private String pendingPairCode="";private long pairSearchGeneration;
     private WatchTransport.Factory factory=()->new AdbClient(this);
-    private AlertDialog findDialog,pairDialog;
+    private AlertDialog findDialog,pairDialog,manualDialog,recoveryDialog;
     private final Runnable watchdog=new Runnable(){
         @Override public void run(){
             Operation job=active;if(job==null||destroyed)return;
@@ -77,9 +78,10 @@ public final class MainActivity extends Activity {
         expectedSerial=paired?prefs.getString("serial",""):"";
         firstConnection=paired&&prefs.getBoolean("first",false);
         savedPort=paired?prefs.getInt("port",0):0;lastVerifiedFile=paired?prefs.getString("verifiedFile",""):"";
-        restoreApk();
+        restoreApk();pending=InstallJournal.read(prefs);journalCorrupt=pending==null&&prefs.contains("pending_pkg");
         buildUi();discovery=new Discovery(this,this::updateDevices);
         refresh();refreshRecent();
+        if(hasRecovery())showInterrupted();
         if(state==null)handleShare(getIntent());
     }
     @Override protected void onStart(){super.onStart();foreground=true;discovery.start();}
@@ -98,7 +100,7 @@ public final class MainActivity extends Activity {
             if(value instanceof Uri)uri=(Uri)value;
             else if(intent.getClipData()!=null&&intent.getClipData().getItemCount()==1)uri=intent.getClipData().getItemAt(0).getUri();
         }else if(Intent.ACTION_VIEW.equals(intent.getAction()))uri=intent.getData();
-        if(uri!=null){if(active!=null){toast("Finish the current operation, then share the APK again.");return;}loadApk(uri);}
+        if(uri!=null){if(active!=null||hasRecovery()){toast("Finish or dismiss the current installation check, then share the APK again.");return;}loadApk(uri);}
     }
 
     private void restoreApk(){
@@ -154,6 +156,7 @@ public final class MainActivity extends Activity {
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);add(statusPanel,progress,10);
         resultText=text("",14,MUTED,false);resultText.setTag("result");resultText.setTextIsSelectable(true);add(statusPanel,resultText,7);
         cancelBtn=button("Cancel",false,()->{Operation job=active;if(job!=null)requestCancel(job,false);});cancelBtn.setTag("cancel");add(statusPanel,cancelBtn,10);
+        recoveryBtn=button("Enter watch address",false,()->manualConnect(true));recoveryBtn.setTag("recovery");add(statusPanel,recoveryBtn,10);recoveryBtn.setVisibility(View.GONE);
         recentText=text("",13,MUTED,false);add(body,recentText,14);
         setContentView(scroll);
     }
@@ -171,36 +174,40 @@ public final class MainActivity extends Activity {
     }
     private void refresh(){
         if((active==null||waitingForTarget)&&paired){
-            selected=WatchFlow.select(connections(),manual,preferredService,pairedHost,firstConnection||!expectedSerial.isBlank());
+            PendingInstall record=pending;
+            selected=record==null?WatchFlow.select(connections(),manual,preferredService,pairedHost,firstConnection||!expectedSerial.isBlank()):
+                WatchFlow.select(connections(),manual,record.service(),record.endpoint().host(),!record.serial().isBlank());
         }else if(!paired)selected=null;
         watchTitle.setText(expectedModel.isBlank()?"Galaxy Watch7":expectedModel);
         if(!paired)watchDetail.setText("One-time setup required.");
         else if(selected!=null)watchDetail.setText(manual!=null?"Manual address ready to connect.":"Watch found · ready to connect.");
         else watchDetail.setText(waitingForTarget?"Looking for your saved watch…":"Pairing saved · turn on wireless debugging.");
-        fileTitle.setText(apk==null?"No APK selected":label);
-        fileDetail.setText(apk==null?"Share a downloaded watch APK here, or choose one from Files.":version+" · "+String.format(Locale.UK,"%.1f MB",apk.length()/1048576d));
-        WatchFlow.Action next=WatchFlow.next(active!=null,paired,apk!=null,alreadyInstalled());
+        PendingInstall record=pending;
+        fileTitle.setText(record!=null?record.label():apk==null?"No APK selected":label);
+        fileDetail.setText(record!=null?record.version()+" · Installation check needed":apk==null?"Share a downloaded watch APK here, or choose one from Files.":version+" · "+String.format(Locale.UK,"%.1f MB",apk.length()/1048576d));
+        WatchFlow.Action next=WatchFlow.next(active!=null,paired,apk!=null,alreadyInstalled(),hasRecovery());
         action.setText(next.label);action.setEnabled(next!=WatchFlow.Action.BUSY);action.setAlpha(action.isEnabled()?1f:.60f);
         // Do not duplicate the main Choose APK action. Choosing a file before pairing remains possible.
-        changeApk.setVisibility(next==WatchFlow.Action.CHOOSE||next==WatchFlow.Action.NEXT?View.GONE:View.VISIBLE);
+        changeApk.setVisibility(next==WatchFlow.Action.CHOOSE||next==WatchFlow.Action.NEXT||hasRecovery()?View.GONE:View.VISIBLE);
         changeApk.setEnabled(active==null);changeApk.setText(apk==null?"Choose APK":"Change APK");
         options.setEnabled(active==null);
     }
+    private boolean hasRecovery(){return pending!=null||journalCorrupt;}
     private boolean alreadyInstalled(){return apk!=null&&apk.getName().equals(lastVerifiedFile);}
     private void refreshRecent(){
         String last=prefs.getString("last","");
-        recentText.setVisibility(last.isEmpty()?View.GONE:View.VISIBLE);recentText.setText(last.isEmpty()?"":"Last verified install: "+last);
+        recentText.setVisibility(last.isEmpty()?View.GONE:View.VISIBLE);recentText.setText(last.isEmpty()?"":"Last verified version: "+last);
     }
     private void primaryAction(){
-        switch(WatchFlow.next(active!=null,paired,apk!=null,alreadyInstalled())){
+        switch(WatchFlow.next(active!=null,paired,apk!=null,alreadyInstalled(),hasRecovery())){
             case PAIR -> showPair();
             case CHOOSE, NEXT -> pickApk();
-            case INSTALL -> send();
+            case INSTALL, CHECK -> send();
             default -> {}
         }
     }
     private void pickApk(){
-        if(active!=null)return;
+        if(active!=null||hasRecovery())return;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_APK);
     }
     private void showOptions(){
@@ -209,7 +216,8 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0,1,0,"Find / change watch");
         menu.getMenu().add(0,2,1,paired?"Pair again":"Pair watch");
         if(paired)menu.getMenu().add(0,3,2,"Enter connection address");
-        if(paired&&alreadyInstalled())menu.getMenu().add(0,6,3,"Install selected APK again");
+        if(paired&&alreadyInstalled()&&!hasRecovery())menu.getMenu().add(0,6,3,"Install selected APK again");
+        if(hasRecovery())menu.getMenu().add(0,7,4,"Dismiss interrupted install");
         menu.getMenu().add(0,4,3,"Help & troubleshooting");
         if(paired||new File(getNoBackupFilesDir(),"adb-identity.bin").exists())menu.getMenu().add(0,5,4,"Forget pairing");
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
@@ -219,6 +227,7 @@ public final class MainActivity extends Activity {
             case 4 -> help();
             case 5 -> forget();
             case 6 -> send();
+            case 7 -> dismissRecovery();
         }return true;});menu.show();
     }
     private void findWatch(){
@@ -277,10 +286,10 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();doPair(endpoint,pin);
             }catch(IllegalArgumentException e){
                 if(!pairManualOpened&&!pairPickedManually&&devices.stream().noneMatch(dv->dv.type().equals(Discovery.PAIR))){
-                    pendingPairCode=pin;pairCode.setEnabled(false);dialog.getButton(-1).setEnabled(false);
+                    pendingPairCode=pin;long pairGeneration=++pairSearchGeneration;pairCode.setEnabled(false);dialog.getButton(-1).setEnabled(false);
                     pairAddressStatus.setText("Finding the pairing address…");
                     main.postDelayed(()->{
-                        if(pairDialog==dialog&&!pendingPairCode.isEmpty()){cancelPendingPair();showPairManualAddress();}
+                        if(pairDialog==dialog&&pairGeneration==pairSearchGeneration&&!pendingPairCode.isEmpty()){cancelPendingPair();showPairManualAddress();}
                     },8_000);
                 }else showPairManualAddress();
             }
@@ -304,7 +313,7 @@ public final class MainActivity extends Activity {
     }
     private void cancelPendingPair(){
         if(pendingPairCode.isEmpty())return;
-        pendingPairCode="";
+        pendingPairCode="";++pairSearchGeneration;
         if(pairCode!=null)pairCode.setEnabled(true);
         if(pairDialog!=null&&pairDialog.getButton(-1)!=null)pairDialog.getButton(-1).setEnabled(true);
     }
@@ -335,14 +344,17 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    private void manualConnect(){
+    private void manualConnect(){manualConnect(false);}
+    private void manualConnect(boolean continueAction){
+        if(active!=null)return;
         if(!paired){showPair();return;}
         LinearLayout l=dialogBody();
         add(l,text("Use the IP address and port on the main Wireless debugging screen, not Pair new device.",15,INK,false),0);
-        EditText address=field("Connection IP:port","",InputType.TYPE_CLASS_TEXT);add(l,address,8);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connection address").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Use address",null).create();
+        EditText address=field("Connection IP:port","",InputType.TYPE_CLASS_TEXT);address.setTag("manual-address");add(l,address,8);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connection address").setView(l).setNegativeButton("Cancel",null).setPositiveButton(continueAction?(hasRecovery()?"Connect & check":"Connect & install"):"Use address",null).create();
+        manualDialog=dialog;dialog.setOnDismissListener(v->{if(manualDialog==dialog)manualDialog=null;});
         dialog.setOnShowListener(v->dialog.getButton(-1).setOnClickListener(x->{
-            try{var endpoint=TransferCore.Endpoint.parse(address.getText().toString());manual=new WatchFlow.Candidate("",endpoint);dialog.dismiss();refresh();}
+            try{var endpoint=TransferCore.Endpoint.parse(address.getText().toString());manual=new WatchFlow.Candidate("",endpoint);dialog.dismiss();refresh();if(continueAction)send();}
             catch(IllegalArgumentException e){address.setError(e.getMessage());}
         }));dialog.show();
     }
@@ -350,7 +362,7 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request,result,data);if(request==PICK_APK&&result==RESULT_OK&&data!=null&&data.getData()!=null)loadApk(data.getData());
     }
     private void loadApk(Uri uri){
-        if(active!=null)return;
+        if(active!=null||hasRecovery())return;
         if(!"content".equals(uri.getScheme())){toast("Choose the APK from your phone’s Files app.");return;}
         Operation job=begin("Checking APK…");
         work.execute(()->{
@@ -382,14 +394,17 @@ public final class MainActivity extends Activity {
         });
     }
     private void send(){
-        if(active!=null||!paired||apk==null)return;
-        if(!apk.isFile()||apk.length()==0){apk=null;refresh();toast("The cached APK is gone. Choose it again.");return;}
+        if(active!=null||!paired)return;
+        if(journalCorrupt){dismissRecovery();return;}
+        boolean checking=pending!=null;
+        if(!checking&&apk==null)return;
+        if(!checking&&(!apk.isFile()||apk.length()==0)){apk=null;refresh();toast("The cached APK is gone. Choose it again.");return;}
         // One explicit Install tap authorizes a bounded search and one verified transfer.
         // Sharing a file or discovering a watch never authorizes installation by itself.
         refresh();
         WatchFlow.Candidate target=selected;
         Operation job=begin(target==null?"Finding your watch…":"Connecting to watch…");
-        connectionAttempts=0;
+        connectionAttempts=0;checkMissing=false;
         if(target!=null)connectAndInstall(job,target);
         else waitForWatch(job,false);
     }
@@ -398,7 +413,7 @@ public final class MainActivity extends Activity {
     }
     private void waitForWatch(Operation job,boolean retry){
         if(!current(job)||job.cancelled())return;
-        if(!foreground){finish(job,"Stopped","Open WatchTransfer and tap Install again.",false);return;}
+        if(!foreground){finish(job,"Stopped","Open WatchTransfer and tap the main action again.",false);return;}
         waitingForTarget=true;long generation=++searchGeneration;
         job.lastActivity=SystemClock.elapsedRealtime();
         stageText.setText(retry?"Reconnecting to watch…":"Finding your watch…");
@@ -408,20 +423,24 @@ public final class MainActivity extends Activity {
         // On retry, refresh discovery rather than reusing a stale endpoint.
         // Never select an unrelated device just to keep the workflow moving.
         if(retry){manual=null;selected=null;devices=List.of();refresh();}
-        restartDiscovery();
+        if(retry)restartDiscovery();
         if(!waitingForTarget||!current(job))return;
         main.postDelayed(()->{
             if(!waiting(job,generation))return;
             // Last known address is a fallback only after a verified serial and
             // only for the initial attempt, not a second automatic retry.
             if(!retry&&manual==null){
-                WatchFlow.Candidate saved=WatchFlow.savedEndpoint(pairedHost,savedPort,preferredService,expectedSerial);
+                PendingInstall record=pending;
+                WatchFlow.Candidate saved=record==null?WatchFlow.savedEndpoint(pairedHost,savedPort,preferredService,expectedSerial):
+                    WatchFlow.savedEndpoint(record.endpoint().host(),record.endpoint().port(),record.service(),record.serial());
                 if(saved!=null)connectAndInstall(job,saved);
+                else restartDiscovery();
             }
         },CACHED_DELAY_MS);
         main.postDelayed(()->{
             if(!waiting(job,generation))return;
-            finish(job,"Watch not found","Turn on Wireless debugging on your watch, connect both devices to the same private Wi-Fi, then tap Install on watch. Your APK and pairing are saved.",false);
+            finish(job,"Watch not found","Turn on Wireless debugging on your watch, connect both devices to the same private Wi-Fi, then tap "+(hasRecovery()?"Check installation":"Install on watch")+". Your APK and pairing are saved.",false);
+            offerAddress();
         },searchWaitMs);
     }
     private boolean waiting(Operation job,long generation){
@@ -431,11 +450,16 @@ public final class MainActivity extends Activity {
         if(!current(job)||job.cancelled()||!foreground)return;
         waitingForTarget=false;++searchGeneration;connectionAttempts++;
         stageText.setText("Connecting to watch…");resultText.setText("");job.lastActivity=SystemClock.elapsedRealtime();
-        final File file=apk;final String pkg=packageName,appLabel=label,appVersion=version;
-        final long vc=versionCode;final String savedModel=expectedModel,savedSerial=expectedSerial;
+        final PendingInstall recovery=pending;
+        final boolean checking=recovery!=null;
+        final File file=apk;final String pkg=checking?recovery.pkg():packageName,appLabel=checking?recovery.label():label,appVersion=checking?recovery.version():version;
+        final long vc=checking?recovery.versionCode():versionCode;
+        final String savedModel=checking?recovery.model():expectedModel,savedSerial=checking?recovery.serial():expectedSerial;
         final int attempt=connectionAttempts;
         work.execute(()->{
-            job.worker=Thread.currentThread();WatchTransport.Identity identity=null;Exception failure=null;boolean verified=false,connecting=false;
+            job.worker=Thread.currentThread();WatchTransport.Identity identity=null;Exception failure=null;
+            TransferCore.VersionStatus versionPresent=TransferCore.VersionStatus.UNKNOWN;
+            boolean verified=false,connecting=false,journalWritten=false;
             try{
                 job.check();WatchTransport c=factory.create();transport=c;job.check();
                 connecting=true;
@@ -443,41 +467,109 @@ public final class MainActivity extends Activity {
                 connecting=false;
                 job.check();identity=c.identify();job.check();
                 if(!WatchFlow.identityMatches(savedModel,savedSerial,identity.model(),identity.serial()))
-                    throw new IOException("This is not the previously verified watch. Pair the intended watch again. No APK was sent.");
-                c.install(file,pkg,vc,job,(message,percent)->updateStage(job,message,percent));
-                job.check();verified=true;
+                    throw new IOException("This is not the previously verified watch. No APK was sent.");
+                if(checking){
+                    updateStage(job,"Checking installed version…",-1);
+                    versionPresent=c.checkVersion(pkg,vc);job.check();
+                    if(versionPresent==TransferCore.VersionStatus.UNKNOWN)throw new IOException("The watch did not return a complete version check. Try Check installation again.");
+                }else{
+                    // Durably journal the target and package before a single APK byte is sent.
+                    PendingInstall record=new PendingInstall(pkg,vc,file.getName(),appLabel,appVersion,
+                        identity.model(),identity.serial(),target.service(),target.endpoint());
+                    InstallJournal.write(prefs,record);pending=record;journalWritten=true;job.check();
+                    c.install(file,pkg,vc,job,(message,percent)->updateStage(job,message,percent));
+                    job.check();verified=true;
+                }
             }catch(Exception e){failure=e;}finally{closeTransport();job.worker=null;}
-            WatchTransport.Identity actual=identity;boolean ok=verified;Exception error=failure;
+            WatchTransport.Identity actual=identity;boolean ok=verified,written=journalWritten,wasConnecting=connecting;
+            Exception error=failure;TransferCore.VersionStatus checked=versionPresent;
             boolean couldRetry=WatchFlow.reconnectAllowed(attempt,connecting,job.cancelled(),job.installStarted(),error);
             main.post(()->{
                 if(!current(job))return;
+                // A confirmed pre-install failure or explicit rejection is safe to retry.
+                // Never clear a journal merely because the transport disconnected.
+                if(!checking&&written&&!ok&&(!job.installStarted()||error instanceof WatchTransport.InstallRejected))clearRecovery();
                 if(job.cancelled()){finishCancelled(job);return;}
-                if(!ok){
-                    if(couldRetry&&foreground&&manual==null){
-                        waitForWatch(job,true);return;
+                if(checking){
+                    if(error!=null){
+                        if(couldRetry&&foreground&&manual==null){waitForWatch(job,true);return;}
+                        finish(job,"Installation still unconfirmed",friendly(error),false);
+                        if(wasConnecting){if(!authenticationFailure(error))offerAddress();restartDiscovery();}
+                        return;
                     }
-                    if(!job.installStarted()){manual=null;selected=null;}
-                    finish(job,job.installStarted()?"Installation not confirmed":"Could not install",friendly(error),false);
-                    if(!job.installStarted())restartDiscovery();
+                    if(checked==TransferCore.VersionStatus.PRESENT){
+                        rememberVerified(actual,target,recovery.fileName(),appLabel,appVersion,true);
+                        finish(job,"Requested version is on your watch",appLabel+" "+appVersion+" is present. This check does not prove a fresh reinstall occurred.",true);refreshRecent();
+                    }else{
+                        checkMissing=true;
+                        finish(job,"Requested version not found","The requested version is not present yet. If the watch is still installing, wait and check again. You can explicitly retry if needed.",false);
+                        if(file!=null&&recovery.matchesFile(file.getName(),packageName,versionCode))offerRetry();
+                    }
                     return;
                 }
-                expectedModel=actual.model();expectedSerial=actual.serial();pairedHost=target.endpoint().host();preferredService=target.service();firstConnection=false;manual=null;savedPort=target.endpoint().port();
-                lastVerifiedFile=file.getName();
-                prefs.edit().putString("model",expectedModel).putString("serial",expectedSerial).putString("host",pairedHost).putString("service",preferredService).putBoolean("first",false)
-                    .putInt("port",savedPort).putString("verifiedFile",lastVerifiedFile)
-                    .putString("last",appLabel+" "+appVersion+" · "+new java.text.SimpleDateFormat("d MMM, HH:mm",Locale.UK).format(new Date())).apply();
+                if(!ok){
+                    if(couldRetry&&foreground&&manual==null){waitForWatch(job,true);return;}
+                    if(!job.installStarted()){manual=null;selected=null;}
+                    String title=error instanceof WatchTransport.InstallRejected?"Installation rejected":job.installStarted()?"Installation not confirmed":"Could not install";
+                    String message=hasRecovery()?friendly(error)+" Use Check installation before retrying.":friendly(error);
+                    finish(job,title,message,false);
+                    if(!job.installStarted()){if(wasConnecting&&!authenticationFailure(error))offerAddress();restartDiscovery();}
+                    return;
+                }
+                rememberVerified(actual,target,file.getName(),appLabel,appVersion,false);
                 finish(job,"Installed on your watch",appLabel+" "+appVersion+" verified. You can turn wireless debugging off.",true);refreshRecent();
             });
         });
     }
+    private void rememberVerified(WatchTransport.Identity actual,WatchFlow.Candidate target,String fileName,String appLabel,String appVersion,boolean checked){
+        expectedModel=actual.model();expectedSerial=actual.serial();pairedHost=target.endpoint().host();preferredService=target.service();firstConnection=false;manual=null;savedPort=target.endpoint().port();
+        lastVerifiedFile=fileName;
+        InstallJournal.clear(prefs.edit().putString("model",expectedModel).putString("serial",expectedSerial).putString("host",pairedHost).putString("service",preferredService).putBoolean("first",false)
+            .putInt("port",savedPort).putString("verifiedFile",lastVerifiedFile)
+            .putString("last",appLabel+" "+appVersion+(checked?" (version present)":"")+" · "+new java.text.SimpleDateFormat("d MMM, HH:mm",Locale.UK).format(new Date()))).apply();
+        pending=null;journalCorrupt=false;checkMissing=false;
+    }
+    private void clearRecovery(){
+        InstallJournal.clear(prefs.edit()).apply();
+        pending=null;journalCorrupt=false;checkMissing=false;
+    }
+    private void showInterrupted(){
+        statusPanel.setVisibility(View.VISIBLE);stageText.setText("Previous installation interrupted");
+        stageText.setTextColor(INK);resultText.setText(journalCorrupt?"Recovery information could not be read. Check your watch, then dismiss this check.":"Tap Check installation to see whether the requested version is already on your watch. No APK will be sent.");
+        progress.setVisibility(View.GONE);cancelBtn.setVisibility(View.GONE);recoveryBtn.setVisibility(View.GONE);
+    }
+    private void offerAddress(){
+        if(active!=null||!paired)return;
+        recoveryBtn.setText("Enter watch address");recoveryBtn.setVisibility(View.VISIBLE);
+        recoveryBtn.setOnClickListener(v->manualConnect(true));
+    }
+    private void offerRetry(){
+        if(active!=null||!checkMissing||pending==null)return;
+        recoveryBtn.setText("Retry installation…");recoveryBtn.setVisibility(View.VISIBLE);
+        recoveryBtn.setOnClickListener(v->{
+            PendingInstall record=pending;
+            if(active!=null||record==null||!checkMissing||apk==null||!record.matchesFile(apk.getName(),packageName,versionCode))return;
+            recoveryDialog=new AlertDialog.Builder(this).setTitle("Retry installation?").setMessage("Only retry if the watch has finished its previous attempt. The requested version was not found.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Retry",(d,w)->{clearRecovery();send();}).show();
+            AlertDialog shown=recoveryDialog;shown.setOnDismissListener(d->{if(recoveryDialog==shown)recoveryDialog=null;});
+        });
+    }
+    private void dismissRecovery(){
+        if(active!=null||!hasRecovery())return;
+        new AlertDialog.Builder(this).setTitle("Dismiss installation check?").setMessage("This only clears the interrupted attempt in WatchTransfer. It does not change anything on your watch. Check the watch before installing again.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Dismiss",(d,w)->{clearRecovery();statusPanel.setVisibility(View.GONE);refresh();}).show();
+    }
+    private boolean authenticationFailure(Exception e){
+        if(e==null)return false;
+        String name=e.getClass().getSimpleName().toLowerCase(Locale.ROOT),message=Objects.toString(e.getMessage(),"").toLowerCase(Locale.ROOT);
+        return name.contains("pairingrequired")||name.contains("authentication")||message.contains("unauthor")||message.contains("pairing required");
+    }
     private String friendly(Exception e){
         if(e==null)return "Try again. Check the watch’s Wireless debugging screen.";
-        String name=e.getClass().getSimpleName();
-        String errorText=Objects.toString(e.getMessage(),"").toLowerCase(Locale.ROOT);
-        if(name.contains("PairingRequired")||name.contains("Authentication")||errorText.contains("unauthor")||errorText.contains("pairing required"))
+        if(authenticationFailure(e))
             return "The watch did not accept the saved pairing. Use More options → Pair again.";
         if(e instanceof java.net.ConnectException||e instanceof java.net.SocketTimeoutException)
-            return "Could not reach your watch. Turn on Wireless debugging and tap Install again. Your APK is saved.";
+            return "Could not reach your watch. Turn on Wireless debugging and tap "+(hasRecovery()?"Check installation":"Install on watch")+" again.";
         String raw=e.getMessage();
         if(raw==null||raw.isBlank())return "Connection interrupted. Check Wi-Fi and wireless debugging, then retry.";
         // The user-facing part is authored by the app; omit raw package-manager output.
@@ -487,7 +579,7 @@ public final class MainActivity extends Activity {
     private Operation begin(String title){
         Operation job=new Operation(SystemClock.elapsedRealtime());active=job;lastPercent=-2;lastStage="";
         refresh();statusPanel.setVisibility(View.VISIBLE);stageText.setTextColor(INK);stageText.setText(title);progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);resultText.setText("");
-        cancelBtn.setText("Cancel");cancelBtn.setVisibility(View.VISIBLE);cancelBtn.setEnabled(true);cancelBtn.setOnClickListener(v->requestCancel(job,false));
+        recoveryBtn.setVisibility(View.GONE);cancelBtn.setText("Cancel");cancelBtn.setVisibility(View.VISIBLE);cancelBtn.setEnabled(true);cancelBtn.setOnClickListener(v->requestCancel(job,false));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);main.removeCallbacks(watchdog);main.postDelayed(watchdog,1000);
         return job;
     }
@@ -517,12 +609,12 @@ public final class MainActivity extends Activity {
         if(c!=null||in!=null)new Thread(()->{try{if(in!=null)in.close();}catch(Exception ignored){}try{if(c!=null)c.disconnect();}catch(Exception ignored){}},"watchtransfer-cancel").start();
     }
     private void closeTransport(){WatchTransport c=transport;if(c!=null)try{c.close();}catch(Exception ignored){}finally{transport=null;}}
-    private void finishCancelled(Operation job){finish(job,"Stopped",WatchFlow.cancelledMessage(job.installStarted()),false);}
+    private void finishCancelled(Operation job){finish(job,"Stopped",hasRecovery()?"Installation outcome still unknown. Use Check installation before retrying.":WatchFlow.cancelledMessage(job.installStarted()),false);}
     private void postFailure(Operation job,String title,String message){main.post(()->{if(current(job)){if(job.cancelled())finishCancelled(job);else finish(job,title,message,false);}});}
     private void finish(Operation job,String title,String message,boolean success){
         if(!current(job))return;
         active=null;waitingForTarget=false;++searchGeneration;main.removeCallbacks(watchdog);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        stageText.setText(title);stageText.setTextColor(success?GREEN:RED);resultText.setText(message);progress.setVisibility(View.GONE);cancelBtn.setVisibility(View.GONE);refresh();
+        stageText.setText(title);stageText.setTextColor(success?GREEN:RED);resultText.setText(message);progress.setVisibility(View.GONE);cancelBtn.setVisibility(View.GONE);recoveryBtn.setVisibility(View.GONE);refresh();
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void help(){
@@ -542,5 +634,7 @@ public final class MainActivity extends Activity {
     // Package-private dependency substitution; not reachable from intents or UI.
     void setTransportFactoryForTest(WatchTransport.Factory f){factory=f;testTransport=true;discovery.stop();}
     AlertDialog pairingDialogForTest(){return pairDialog;}
+    AlertDialog manualDialogForTest(){return manualDialog;}
+    AlertDialog retryDialogForTest(){return recoveryDialog;}
     void setSearchWaitForTest(long ms){searchWaitMs=ms;}
 }

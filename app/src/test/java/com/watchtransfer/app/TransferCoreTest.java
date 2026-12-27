@@ -57,6 +57,21 @@ public class TransferCoreTest {
         assertFalse(TransferCore.installSucceeded(TransferCore.readShell(new ByteArrayInputStream(("Success\n"+m+":1\n").getBytes(StandardCharsets.UTF_8)),m)));
         assertThrows(IOException.class,()->TransferCore.readShell(new ByteArrayInputStream("Success".getBytes(StandardCharsets.UTF_8)),m));
     }
+    @Test public void recoveryOnlyTrustsCompletePackageVersionListing(){
+        var present=TransferCore.VersionStatus.PRESENT;var absent=TransferCore.VersionStatus.NOT_FOUND;var unknown=TransferCore.VersionStatus.UNKNOWN;
+        assertEquals(present,TransferCore.versionStatus("package:com.test.app versionCode:2","com.test.app",2));
+        assertEquals(present,TransferCore.versionStatus("package:com.test.app versionCode:4294967297","com.test.app",4294967297L));
+        assertEquals(absent,TransferCore.versionStatus("package:com.test.app versionCode:1","com.test.app",2));
+        assertEquals(absent,TransferCore.versionStatus("package:com.test.app2 versionCode:2","com.test.app",2));
+        assertEquals(absent,TransferCore.versionStatus("","com.test.app",2));
+        for(String bad:List.of("error","package:com.test.app","package:com.test.app versionCode:2\n[Watch exit status 1]","package:com.test.app versionCode:2\npackage:com.test.app versionCode:1","package:com.test.app versionCode:999999999999999999999"))
+            assertEquals(unknown,TransferCore.versionStatus(bad,"com.test.app",2));
+    }
+    @Test public void explicitPackageManagerRejectionRequiresCompletedNonzeroStatus(){
+        assertTrue(TransferCore.installRejected("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]\n[Watch exit status 1]"));
+        for(String bad:List.of("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]","Success\n[Watch exit status 1]","[Watch exit status 1]","Failure [bad]\n[Watch exit status 0]"))
+            assertFalse(TransferCore.installRejected(bad));
+    }
     @Test public void friendlyErrorsDoNotRecommendDeletingApps() {
         assertTrue(TransferCore.explain("INSTALL_FAILED_UPDATE_INCOMPATIBLE").contains("different key"));
         assertTrue(TransferCore.explain("INSTALL_FAILED_VERSION_DOWNGRADE").contains("newer"));

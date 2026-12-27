@@ -12,6 +12,12 @@ public class WatchFlowTest {
             assertEquals(expected,WatchFlow.next(busy,paired,apk,ready));
         }
     }
+    @Test public void unresolvedInstallTakesPriorityOverFileAndPreviousSuccess(){
+        assertEquals(WatchFlow.Action.CHECK,WatchFlow.next(false,true,false,false,true));
+        assertEquals(WatchFlow.Action.CHECK,WatchFlow.next(false,true,true,true,true));
+        assertEquals(WatchFlow.Action.PAIR,WatchFlow.next(false,false,true,false,true));
+        assertEquals(WatchFlow.Action.BUSY,WatchFlow.next(true,true,true,false,true));
+    }
     @Test public void discoveryArrivingAfterPairingWorks(){
         var watch=c("watch","192.168.1.8",43210);
         assertNull(WatchFlow.select(List.of(),null,"","192.168.1.8",true));

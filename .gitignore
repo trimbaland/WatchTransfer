@@ -5,3 +5,8 @@ local.properties
 *.keystore
 *.apk
 .idea/
+*.p12
+*.pfx
+*.pem
+*.key
+.env
