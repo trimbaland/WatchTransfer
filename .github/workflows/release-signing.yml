@@ -40,9 +40,9 @@ jobs:
           unset SIGNING_KEY_B64
           gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk WatchTransfer-v0.4.0.apk
-          sha256sum WatchTransfer-v0.4.0.apk
+          cp app/build/outputs/apk/release/app-release.apk WatchTransfer-v0.5.0.apk
+          sha256sum WatchTransfer-v0.5.0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: WatchTransfer-v0.4.0
-          path: WatchTransfer-v0.4.0.apk
+          name: WatchTransfer-v0.5.0
+          path: WatchTransfer-v0.5.0.apk

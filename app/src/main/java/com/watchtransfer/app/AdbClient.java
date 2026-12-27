@@ -56,13 +56,24 @@ final class AdbClient extends AbsAdbConnectionManager implements WatchTransport 
             certificate = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(TransferCore.readExact(in, length)));
         }
         setApi(30); // Galaxy Watch7 uses modern authenticated wireless ADB.
-        setTimeout(12, TimeUnit.SECONDS);
+        setTimeout(8, TimeUnit.SECONDS);
         setThrowOnUnauthorised(true);
     }
     @Override protected PrivateKey getPrivateKey() { return key; }
     @Override protected Certificate getCertificate() { return certificate; }
     @Override protected String getDeviceName() { return "WatchTransfer"; }
 
+    @Override public boolean connect(String host,int port) throws IOException,InterruptedException,io.github.muntashirakon.adb.AdbPairingRequiredException {
+        // libadb opens its raw TCP socket without a connect timeout. A bounded
+        // reachability check avoids its long OS timeout for stale ports/addresses.
+        // It is not authentication: the actual TLS/ADB connection below still
+        // has to complete and the watch serial must be verified before sending.
+        try(java.net.Socket probe=new java.net.Socket()){
+            probe.connect(new java.net.InetSocketAddress(host,port),2500);
+        }
+        if(Thread.currentThread().isInterrupted())throw new InterruptedException("Cancelled");
+        return super.connect(host,port);
+    }
     String command(String command) throws Exception {
         // The library's v3.1.1 stream can throw or wait after the peer closes.
         // A unique completion marker gives us both an end-of-command and an exit status
@@ -75,7 +86,7 @@ final class AdbClient extends AbsAdbConnectionManager implements WatchTransport 
     }
     @Override public Identity identify() throws Exception {
         String features = command("pm list features");
-        if (features.contains("[Watch exit status") || !features.contains("feature:android.hardware.type.watch")) throw new IOException("Not a Wear OS watch. Nothing was installed.");
+        if (features.contains("[Watch exit status") || !features.contains("feature:android.hardware.type.watch")) throw new WatchTransport.IdentityRejected("Not a Wear OS watch. Nothing was installed.");
         String model = command("getprop ro.product.model");
         String manufacturer = command("getprop ro.product.manufacturer");
         if(model.isBlank()||model.contains("[Watch exit status")||manufacturer.contains("[Watch exit status"))

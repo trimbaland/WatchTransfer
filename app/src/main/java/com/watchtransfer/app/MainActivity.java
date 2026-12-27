@@ -19,7 +19,7 @@ public final class MainActivity extends Activity {
     private static final int BG=0xfff5f6f2, WHITE=0xffffffff, INK=0xff162924, MUTED=0xff50635d, GREEN=0xff145c4d, PALE=0xffe1efdf, RED=0xffa13c31;
     private static final int PICK_APK=101;
     private static final long STALL_MS=90_000,CANCEL_GRACE_MS=8_000;
-    private static final long DISCOVERY_WAIT_MS=15_000,CACHED_DELAY_MS=3_000;
+    private static final long DISCOVERY_WAIT_MS=13_000,CACHED_DELAY_MS=2_500,RETRY_DELAY_MS=3_500;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService work=Executors.newSingleThreadExecutor();
     private Discovery discovery;
@@ -36,6 +36,10 @@ public final class MainActivity extends Activity {
     private String preferredService="",pairedHost="",expectedModel="",expectedSerial="";
     private boolean firstConnection,waitingForTarget;
     private int connectionAttempts,savedPort;
+    private final Map<TransferCore.Endpoint,Integer> attemptedEndpoints=new HashMap<>();
+    private WatchFlow.Candidate lastAttempt;
+    private long retrySameAfter;
+    private StringBuilder connectionReport=new StringBuilder();
     private String lastVerifiedFile="";
     private long searchGeneration,searchWaitMs=DISCOVERY_WAIT_MS;
     private boolean testTransport,checkMissing,journalCorrupt;
@@ -170,18 +174,18 @@ public final class MainActivity extends Activity {
         refresh();
         updatePairAddress();
         if(findDialog!=null&&findDialog.isShowing()&&selected!=null){findDialog.dismiss();findDialog=null;}
-        if(waitingForTarget&&active!=null&&foreground&&selected!=null)connectAndInstall(active,selected);
+        if(waitingForTarget&&active!=null&&foreground)tryWaitingCandidate(active);
     }
     private void refresh(){
         if((active==null||waitingForTarget)&&paired){
             PendingInstall record=pending;
-            selected=record==null?WatchFlow.select(connections(),manual,preferredService,pairedHost,firstConnection||!expectedSerial.isBlank()):
-                WatchFlow.select(connections(),manual,record.service(),record.endpoint().host(),!record.serial().isBlank());
+            selected=record==null?WatchFlow.select(connections(),manual,preferredService,pairedHost,firstConnection||!expectedSerial.isBlank(),expectedSerial):
+                WatchFlow.select(connections(),manual,record.service(),record.endpoint().host(),!record.serial().isBlank(),record.serial());
         }else if(!paired)selected=null;
         watchTitle.setText(expectedModel.isBlank()?"Galaxy Watch7":expectedModel);
         if(!paired)watchDetail.setText("One-time setup required.");
         else if(selected!=null)watchDetail.setText(manual!=null?"Manual address ready to connect.":"Watch found · ready to connect.");
-        else watchDetail.setText(waitingForTarget?"Looking for your saved watch…":"Pairing saved · turn on wireless debugging.");
+        else watchDetail.setText(waitingForTarget?"Looking for your saved watch…":"Pairing saved · enable wireless debugging when needed.");
         PendingInstall record=pending;
         fileTitle.setText(record!=null?record.label():apk==null?"No APK selected":label);
         fileDetail.setText(record!=null?record.version()+" · Installation check needed":apk==null?"Share a downloaded watch APK here, or choose one from Files.":version+" · "+String.format(Locale.UK,"%.1f MB",apk.length()/1048576d));
@@ -219,6 +223,7 @@ public final class MainActivity extends Activity {
         if(paired&&alreadyInstalled()&&!hasRecovery())menu.getMenu().add(0,6,3,"Install selected APK again");
         if(hasRecovery())menu.getMenu().add(0,7,4,"Dismiss interrupted install");
         menu.getMenu().add(0,4,3,"Help & troubleshooting");
+        if(prefs.contains("connectionReport"))menu.getMenu().add(0,8,4,"Copy connection report");
         if(paired||new File(getNoBackupFilesDir(),"adb-identity.bin").exists())menu.getMenu().add(0,5,4,"Forget pairing");
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1 -> {if(!paired)showPair();else chooseWatch();}
@@ -228,6 +233,7 @@ public final class MainActivity extends Activity {
             case 5 -> forget();
             case 6 -> send();
             case 7 -> dismissRecovery();
+            case 8 -> copyConnectionReport();
         }return true;});menu.show();
     }
     private void findWatch(){
@@ -404,42 +410,75 @@ public final class MainActivity extends Activity {
         refresh();
         WatchFlow.Candidate target=selected;
         Operation job=begin(target==null?"Finding your watch…":"Connecting to watch…");
-        connectionAttempts=0;checkMissing=false;
+        connectionAttempts=0;checkMissing=false;attemptedEndpoints.clear();lastAttempt=null;retrySameAfter=0;
+        connectionReport=new StringBuilder("WatchTransfer 0.5.0 — local connection report\n");
+        report("Saved pairing: yes; "+(checking?"version check":"install")+"; discovered="+connections().size());
         if(target!=null)connectAndInstall(job,target);
         else waitForWatch(job,false);
     }
     private void restartDiscovery(){
         if(!testTransport&&foreground){discovery.stop();discovery.start();}
     }
+    private void report(String event){
+        connectionReport.append(event).append('\n');
+        prefs.edit().putString("connectionReport",connectionReport.toString()).apply();
+    }
+    private void copyConnectionReport(){
+        String report=prefs.getString("connectionReport","");
+        if(report.isBlank()){toast("No connection attempt yet.");return;}
+        android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(ClipData.newPlainText("WatchTransfer connection report",report));
+        toast("Connection report copied. No addresses, keys or APK contents included.");
+    }
+    private WatchFlow.Candidate candidateForSearch(boolean allowSame){
+        PendingInstall record=pending;
+        return WatchFlow.freshCandidate(connections(),manual,record==null?preferredService:record.service(),
+            record==null?pairedHost:record.endpoint().host(),record==null?firstConnection||!expectedSerial.isBlank():!record.serial().isBlank(),
+            record==null?expectedSerial:record.serial(),attemptedEndpoints,allowSame);
+    }
+    private void tryWaitingCandidate(Operation job){
+        if(!current(job)||!waitingForTarget||job.cancelled()||!foreground)return;
+        WatchFlow.Candidate fresh=candidateForSearch(SystemClock.elapsedRealtime()>=retrySameAfter);
+        if(fresh!=null)connectAndInstall(job,fresh);
+    }
     private void waitForWatch(Operation job,boolean retry){
         if(!current(job)||job.cancelled())return;
         if(!foreground){finish(job,"Stopped","Open WatchTransfer and tap the main action again.",false);return;}
         waitingForTarget=true;long generation=++searchGeneration;
+        retrySameAfter=retry?SystemClock.elapsedRealtime()+RETRY_DELAY_MS:0;
         job.lastActivity=SystemClock.elapsedRealtime();
         stageText.setText(retry?"Reconnecting to watch…":"Finding your watch…");
-        resultText.setText("Keep your watch awake with Wireless debugging on.");
+        resultText.setText("Keep Wireless debugging open on the watch. Your pairing is saved.");
         progress.setIndeterminate(true);
-        refresh();
-        // On retry, refresh discovery rather than reusing a stale endpoint.
-        // Never select an unrelated device just to keep the workflow moving.
-        if(retry){manual=null;selected=null;devices=List.of();refresh();}
-        if(retry)restartDiscovery();
-        if(!waitingForTarget||!current(job))return;
+        // An address update may have arrived while the failed socket was open.
+        // Consume a fresh endpoint before restarting discovery.
+        refresh();tryWaitingCandidate(job);
+        if(!waiting(job,generation))return;
+        if(manual==null)restartDiscovery();
+        if(!waiting(job,generation))return;
+        recoveryBtn.setText("Enter watch address");recoveryBtn.setVisibility(View.VISIBLE);
+        recoveryBtn.setOnClickListener(v->{
+            if(!waiting(job,generation))return;
+            finish(job,"Connection address needed","Your pairing and APK are saved.",false);
+            manualConnect(true);
+        });
         main.postDelayed(()->{
             if(!waiting(job,generation))return;
-            // Last known address is a fallback only after a verified serial and
-            // only for the initial attempt, not a second automatic retry.
-            if(!retry&&manual==null){
-                PendingInstall record=pending;
-                WatchFlow.Candidate saved=record==null?WatchFlow.savedEndpoint(pairedHost,savedPort,preferredService,expectedSerial):
-                    WatchFlow.savedEndpoint(record.endpoint().host(),record.endpoint().port(),record.service(),record.serial());
-                if(saved!=null)connectAndInstall(job,saved);
-                else restartDiscovery();
-            }
-        },CACHED_DELAY_MS);
+            tryWaitingCandidate(job);
+            if(!waiting(job,generation))return;
+            // Last known address is only used after a verified serial. A
+            // manually entered endpoint is also user-authorized, for this attempt.
+            PendingInstall record=pending;
+            WatchFlow.Candidate saved=record==null?WatchFlow.savedEndpoint(pairedHost,savedPort,preferredService,expectedSerial):
+                WatchFlow.savedEndpoint(record.endpoint().host(),record.endpoint().port(),record.service(),record.serial());
+            WatchFlow.Candidate fallback=retry&&lastAttempt!=null&&(manual!=null||!(record==null?expectedSerial:record.serial()).isBlank())?lastAttempt:saved;
+            if(fallback!=null&&attemptedEndpoints.getOrDefault(fallback.endpoint(),0)<(retry?2:1))
+                connectAndInstall(job,fallback);
+        },retry?RETRY_DELAY_MS:CACHED_DELAY_MS);
         main.postDelayed(()->{
             if(!waiting(job,generation))return;
-            finish(job,"Watch not found","Turn on Wireless debugging on your watch, connect both devices to the same private Wi-Fi, then tap "+(hasRecovery()?"Check installation":"Install on watch")+". Your APK and pairing are saved.",false);
+            report("Discovery timed out; pairing retained.");
+            finish(job,"Watch not found","Keep Wireless debugging open and both devices on the same private Wi-Fi. Your APK and pairing are saved. Enter the current address from the watch if it isn't found automatically.",false);
             offerAddress();
         },searchWaitMs);
     }
@@ -449,7 +488,11 @@ public final class MainActivity extends Activity {
     private void connectAndInstall(Operation job,WatchFlow.Candidate target){
         if(!current(job)||job.cancelled()||!foreground)return;
         waitingForTarget=false;++searchGeneration;connectionAttempts++;
-        stageText.setText("Connecting to watch…");resultText.setText("");job.lastActivity=SystemClock.elapsedRealtime();
+        int prior=attemptedEndpoints.getOrDefault(target.endpoint(),0);
+        attemptedEndpoints.put(target.endpoint(),prior+1);lastAttempt=target;
+        report("Attempt "+connectionAttempts+": "+(manual!=null?"manual":prior>0?"same endpoint":"new endpoint")+"; discovered="+connections().size());
+        recoveryBtn.setVisibility(View.GONE);
+        stageText.setText("Connecting to watch…");resultText.setText("Using your saved pairing.");job.lastActivity=SystemClock.elapsedRealtime();
         final PendingInstall recovery=pending;
         final boolean checking=recovery!=null;
         final File file=apk;final String pkg=checking?recovery.pkg():packageName,appLabel=checking?recovery.label():label,appVersion=checking?recovery.version():version;
@@ -464,10 +507,10 @@ public final class MainActivity extends Activity {
                 job.check();WatchTransport c=factory.create();transport=c;job.check();
                 connecting=true;
                 if(!c.connect(target.endpoint().host(),target.endpoint().port())&&!c.isConnected())throw new IOException("Could not connect. Enable Wireless debugging and reopen its main screen.");
-                connecting=false;
                 job.check();identity=c.identify();job.check();
                 if(!WatchFlow.identityMatches(savedModel,savedSerial,identity.model(),identity.serial()))
-                    throw new IOException("This is not the previously verified watch. No APK was sent.");
+                    throw new WatchTransport.IdentityRejected("This is not the previously verified watch. No APK was sent.");
+                connecting=false;
                 if(checking){
                     updateStage(job,"Checking installed version…",-1);
                     versionPresent=c.checkVersion(pkg,vc);job.check();
@@ -486,15 +529,16 @@ public final class MainActivity extends Activity {
             boolean couldRetry=WatchFlow.reconnectAllowed(attempt,connecting,job.cancelled(),job.installStarted(),error);
             main.post(()->{
                 if(!current(job))return;
+                report(error==null?"Connection and "+(checking?"check":"transfer")+" completed.":(wasConnecting?"Pre-transfer connection failed: ":"Transfer/check failed: ")+error.getClass().getSimpleName()+(authenticationFailure(error)?" (authentication)":""));
                 // A confirmed pre-install failure or explicit rejection is safe to retry.
                 // Never clear a journal merely because the transport disconnected.
                 if(!checking&&written&&!ok&&(!job.installStarted()||error instanceof WatchTransport.InstallRejected))clearRecovery();
                 if(job.cancelled()){finishCancelled(job);return;}
                 if(checking){
                     if(error!=null){
-                        if(couldRetry&&foreground&&manual==null){waitForWatch(job,true);return;}
+                        if(couldRetry&&foreground){waitForWatch(job,true);return;}
                         finish(job,"Installation still unconfirmed",friendly(error),false);
-                        if(wasConnecting){if(!authenticationFailure(error))offerAddress();restartDiscovery();}
+                        if(wasConnecting){offerAddress();restartDiscovery();}
                         return;
                     }
                     if(checked==TransferCore.VersionStatus.PRESENT){
@@ -508,12 +552,12 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 if(!ok){
-                    if(couldRetry&&foreground&&manual==null){waitForWatch(job,true);return;}
+                    if(couldRetry&&foreground){waitForWatch(job,true);return;}
                     if(!job.installStarted()){manual=null;selected=null;}
                     String title=error instanceof WatchTransport.InstallRejected?"Installation rejected":job.installStarted()?"Installation not confirmed":"Could not install";
                     String message=hasRecovery()?friendly(error)+" Use Check installation before retrying.":friendly(error);
                     finish(job,title,message,false);
-                    if(!job.installStarted()){if(wasConnecting&&!authenticationFailure(error))offerAddress();restartDiscovery();}
+                    if(!job.installStarted()){if(wasConnecting)offerAddress();restartDiscovery();}
                     return;
                 }
                 rememberVerified(actual,target,file.getName(),appLabel,appVersion,false);
@@ -522,7 +566,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void rememberVerified(WatchTransport.Identity actual,WatchFlow.Candidate target,String fileName,String appLabel,String appVersion,boolean checked){
-        expectedModel=actual.model();expectedSerial=actual.serial();pairedHost=target.endpoint().host();preferredService=target.service();firstConnection=false;manual=null;savedPort=target.endpoint().port();
+        expectedModel=actual.model();expectedSerial=actual.serial();pairedHost=target.endpoint().host();preferredService=target.service().isBlank()?preferredService:target.service();firstConnection=false;manual=null;savedPort=target.endpoint().port();
         lastVerifiedFile=fileName;
         InstallJournal.clear(prefs.edit().putString("model",expectedModel).putString("serial",expectedSerial).putString("host",pairedHost).putString("service",preferredService).putBoolean("first",false)
             .putInt("port",savedPort).putString("verifiedFile",lastVerifiedFile)
@@ -561,15 +605,18 @@ public final class MainActivity extends Activity {
     }
     private boolean authenticationFailure(Exception e){
         if(e==null)return false;
-        String name=e.getClass().getSimpleName().toLowerCase(Locale.ROOT),message=Objects.toString(e.getMessage(),"").toLowerCase(Locale.ROOT);
-        return name.contains("pairingrequired")||name.contains("authentication")||message.contains("unauthor")||message.contains("pairing required");
+        for(Throwable cause=e;cause!=null;cause=cause.getCause()){
+            String name=cause.getClass().getSimpleName().toLowerCase(Locale.ROOT),message=Objects.toString(cause.getMessage(),"").toLowerCase(Locale.ROOT);
+            if(name.contains("pairingrequired")||name.contains("authentication")||message.contains("unauthor")||message.contains("pairing required"))return true;
+        }
+        return false;
     }
     private String friendly(Exception e){
         if(e==null)return "Try again. Check the watch’s Wireless debugging screen.";
         if(authenticationFailure(e))
-            return "The watch did not accept the saved pairing. Use More options → Pair again.";
+            return "The watch did not accept this connection. If WatchTransfer is still listed under Paired devices, try the current connection address first. Pair again only if the saved pairing no longer works.";
         if(e instanceof java.net.ConnectException||e instanceof java.net.SocketTimeoutException)
-            return "Could not reach your watch. Turn on Wireless debugging and tap "+(hasRecovery()?"Check installation":"Install on watch")+" again.";
+            return "Could not reach your watch. Keep Wireless debugging open and check both devices use the same private Wi-Fi. Your pairing is saved; try the current connection address.";
         String raw=e.getMessage();
         if(raw==null||raw.isBlank())return "Connection interrupted. Check Wi-Fi and wireless debugging, then retry.";
         // The user-facing part is authored by the app; omit raw package-manager output.

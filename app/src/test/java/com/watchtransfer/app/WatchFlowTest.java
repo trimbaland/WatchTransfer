@@ -72,11 +72,12 @@ public class WatchFlowTest {
         assertNull(WatchFlow.savedEndpoint("192.168.1.8",0,"saved","SERIAL"));
         assertEquals(c("saved","192.168.1.8",1111),WatchFlow.savedEndpoint("192.168.1.8",1111,"saved","SERIAL"));
     }
-    @Test public void retryOnlyOneConnectionFailure(){
+    @Test public void retryOnlyBoundedPreTransferConnectionFailures(){
         var network=new java.net.ConnectException("Connection refused");
         assertTrue(WatchFlow.reconnectAllowed(1,true,false,false,network));
         assertTrue(WatchFlow.reconnectAllowed(1,true,false,false,new java.net.SocketTimeoutException()));
-        assertFalse(WatchFlow.reconnectAllowed(2,true,false,false,network));
+        assertTrue(WatchFlow.reconnectAllowed(2,true,false,false,network));
+        assertFalse(WatchFlow.reconnectAllowed(3,true,false,false,network));
         assertFalse(WatchFlow.reconnectAllowed(1,false,false,false,network));
         assertFalse(WatchFlow.reconnectAllowed(1,true,true,false,network));
         assertFalse(WatchFlow.reconnectAllowed(1,true,false,true,network));
@@ -84,6 +85,27 @@ public class WatchFlowTest {
         assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new javax.net.ssl.SSLException("Handshake failed")));
         assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new java.io.InterruptedIOException("Cancelled")));
         assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new IllegalStateException("Unexpected library state")));
+    }
+    @Test public void serialServiceRecognizesChangedNameIpAndPort(){
+        var changed=c("adb-SERIAL-xyz","192.168.9.4",49222);
+        var unrelated=c("adb-SERIAL2-xyz","192.168.9.5",49223);
+        assertEquals(changed,WatchFlow.select(List.of(changed,unrelated),null,"adb-SERIAL-old","192.168.1.8",true,"SERIAL"));
+        assertNull(WatchFlow.select(List.of(unrelated),null,"old","192.168.1.8",true,"SERIAL"));
+        assertNull(WatchFlow.select(List.of(changed,c("adb-SERIAL-other","192.168.9.6",49225)),null,"old","192.168.1.8",true,"SERIAL"));
+    }
+    @Test public void freshEndpointWinsBeforeSameEndpointRetry(){
+        var stale=c("saved","192.168.1.8",40001);var fresh=c("adb-SERIAL-new","192.168.1.9",50001);
+        var attempted=Map.of(stale.endpoint(),1);
+        assertEquals(fresh,WatchFlow.freshCandidate(List.of(stale,fresh),null,"saved","192.168.1.8",true,"SERIAL",attempted,false));
+        assertNull(WatchFlow.freshCandidate(List.of(stale),null,"saved","192.168.1.8",true,"SERIAL",attempted,false));
+        assertEquals(stale,WatchFlow.freshCandidate(List.of(stale),null,"saved","192.168.1.8",true,"SERIAL",attempted,true));
+        assertNull(WatchFlow.freshCandidate(List.of(stale),null,"saved","192.168.1.8",true,"SERIAL",Map.of(stale.endpoint(),2),true));
+    }
+    @Test public void manualAddressCannotSwitchToAnotherWatchOnRetry(){
+        var explicit=c("","192.168.1.8",40001);var fresh=c("saved","192.168.1.9",50001);
+        assertNull(WatchFlow.freshCandidate(List.of(fresh),explicit,"saved","192.168.1.9",true,"SERIAL",Map.of(explicit.endpoint(),1),false));
+        assertEquals(explicit,WatchFlow.freshCandidate(List.of(fresh),explicit,"saved","192.168.1.9",true,"SERIAL",Map.of(explicit.endpoint(),1),true));
+        assertFalse(WatchFlow.reconnectAllowed(1,true,false,false,new WatchTransport.IdentityRejected("wrong watch")));
     }
     @Test public void packageAndExactVersionAreRequired(){
         assertTrue(TransferCore.versionVerified("package:com.test.app versionCode:123\n","com.test.app",123));

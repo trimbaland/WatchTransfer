@@ -40,7 +40,7 @@ jobs:
           rm -f app/build/outputs/apk/release/app-release.apk
       - name: Name APK and QA APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk WatchTransfer-v0.4.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk WatchTransfer-v0.5.0-debug.apk
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk WatchTransfer-instrumentation.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -48,8 +48,8 @@ jobs:
           path: WatchTransfer-instrumentation.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: WatchTransfer-v0.4.0-debug
-          path: WatchTransfer-v0.4.0-debug.apk
+          name: WatchTransfer-v0.5.0-debug
+          path: WatchTransfer-v0.5.0-debug.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: WatchTransfer-v0.4.0-debug
+          name: WatchTransfer-v0.5.0-debug
       - uses: actions/download-artifact@v4
         with:
           name: QA-instrumentation

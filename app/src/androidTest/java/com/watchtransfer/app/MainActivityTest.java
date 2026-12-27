@@ -145,10 +145,10 @@ public class MainActivityTest {
         assertEquals(2,fake.connects);assertEquals(50001,fake.port);assertEquals(1,fake.installs);
     }
     @Test public void repeatedConnectionFailureStopsWithoutInstall()throws Exception{
-        seedPairing();seedApk();launch();fake.connectFailures=2;
+        seedPairing();seedApk();launch();fake.connectFailures=3;
         devices(device(Discovery.CONNECT,"saved",40001));click("primary");awaitText("stage","Reconnecting to watch…");
         devices(device(Discovery.CONNECT,"saved",50001));awaitText("stage","Could not install");
-        assertEquals(2,fake.connects);assertEquals(0,fake.installs);assertFalse(prefs.contains("last"));
+        assertEquals(3,fake.connects);assertEquals(0,fake.installs);assertFalse(prefs.contains("last"));
     }
     @Test public void authenticationFailureDoesNotLoopOrErasePairing()throws Exception{
         seedPairing();seedApk();launch();fake.authFail=true;
@@ -261,6 +261,50 @@ public class MainActivityTest {
         devices(device(Discovery.CONNECT,"saved",50002));click("primary");awaitText("stage","Requested version is on your watch");
         assertEquals(1,fake.checks);assertEquals(0,fake.installs);
     }
+    @Test public void secondApkSamePairingAfterPortAndIpChange()throws Exception{
+        seedPairing();seedApk();launch();devices(device(Discovery.CONNECT,"saved",50001));
+        click("primary");awaitText("stage","Installed on your watch");
+        // New APK import and completely changed DNS-SD instance / address.
+        shareFixture("/apk");awaitText("stage","APK ready");
+        devices(new Discovery.Device("adb-SERIAL-rotated",Discovery.CONNECT,new TransferCore.Endpoint("192.168.2.9",50122)));
+        click("primary");awaitText("stage","Installed on your watch");
+        assertEquals(2,fake.installs);assertEquals(2,fake.connects);assertEquals(0,fake.pairs);
+        assertEquals("192.168.2.9",prefs.getString("host",""));assertEquals(50122,prefs.getInt("port",0));
+    }
+    @Test public void stalePortThenSameEndpointRetryWhenWatchWakes()throws Exception{
+        seedPairing();seedApk();launch();fake.connectFailures=1;
+        devices(device(Discovery.CONNECT,"saved",40001));click("primary");awaitText("stage","Reconnecting to watch…");
+        devices(device(Discovery.CONNECT,"saved",40001));awaitText("stage","Installed on your watch");
+        assertEquals(2,fake.connects);assertEquals(0,fake.pairs);assertEquals(1,fake.installs);
+    }
+    @Test public void discoveryChangesDuringConnectionBeforeFailure()throws Exception{
+        seedPairing();seedApk();launch();fake.connectFailures=1;fake.connectGate=new CountDownLatch(1);
+        devices(device(Discovery.CONNECT,"saved",40001));click("primary");assertTrue(fake.enteredConnect.await(5,TimeUnit.SECONDS));
+        devices(device(Discovery.CONNECT,"saved",50022));fake.connectGate.countDown();
+        awaitText("stage","Installed on your watch");assertEquals(2,fake.connects);assertEquals(50022,fake.port);assertEquals(1,fake.installs);
+    }
+    @Test public void identificationNetworkFailureReconnectsBeforeAnyTransfer()throws Exception{
+        seedPairing();seedApk();launch();fake.identifyFailures=1;
+        devices(device(Discovery.CONNECT,"saved",40001));click("primary");awaitText("stage","Reconnecting to watch…");
+        devices(device(Discovery.CONNECT,"saved",50123));awaitText("stage","Installed on your watch");
+        assertEquals(2,fake.connects);assertEquals(1,fake.installs);assertEquals(0,fake.pairs);
+    }
+    @Test public void manualAddressIsAvailableDuringDiscoveryWithoutWaitingForTimeout()throws Exception{
+        seedPairing();seedApk();launch();click("primary");awaitText("stage","Finding your watch…");click("recovery");
+        scenario.onActivity(a->{AlertDialog d=a.manualDialogForTest();assertNotNull(d);
+            EditText field=d.getWindow().getDecorView().findViewWithTag("manual-address");field.setText("192.168.1.8:50111");d.getButton(-1).performClick();});
+        awaitText("stage","Installed on your watch");assertEquals(1,fake.installs);assertEquals(0,fake.pairs);
+    }
+    @Test public void connectionReportDoesNotExposeWatchAddressSerialOrPairingKey()throws Exception{
+        seedPairing();seedApk();launch();devices(device(Discovery.CONNECT,"saved",50001));click("primary");awaitText("stage","Installed on your watch");
+        String report=prefs.getString("connectionReport","");assertTrue(report.contains("Attempt 1"));assertTrue(report.contains("completed"));
+        assertFalse(report.contains("192.168."));assertFalse(report.contains("SERIAL"));assertFalse(report.contains("50001"));
+    }
+    @Test public void addressResolverUsesIPv4WhenIPv6IsFirst()throws Exception{
+        android.net.nsd.NsdServiceInfo info=new android.net.nsd.NsdServiceInfo();info.setServiceName("adb-SERIAL");info.setPort(40123);
+        info.setHostAddresses(List.of(java.net.InetAddress.getByName("fe80::1"),java.net.InetAddress.getByName("192.168.2.9")));
+        var addresses=Discovery.addresses(info,Discovery.CONNECT);assertEquals(1,addresses.size());assertEquals("192.168.2.9",addresses.get(0).endpoint().host());
+    }
     private void shareFixture(String path){
         scenario.onActivity(a->{
             // Inject the share through the production handler, keeping ActivityScenario's
@@ -272,14 +316,16 @@ public class MainActivityTest {
         });
     }
     private static final class FakeTransport implements WatchTransport{
-        volatile int pairs,installs,port,connects,connectFailures,checks;volatile long versionCode;volatile String pkg;volatile boolean failInstall,blockInstall,authFail,rejectInstall,failTransfer;
+        volatile int pairs,installs,port,connects,connectFailures,checks,identifyFailures;volatile long versionCode;volatile String pkg;volatile boolean failInstall,blockInstall,authFail,rejectInstall,failTransfer;
         volatile TransferCore.VersionStatus status=TransferCore.VersionStatus.PRESENT;
+        volatile CountDownLatch connectGate;
+        final CountDownLatch enteredConnect=new CountDownLatch(1);
         final CountDownLatch enteredInstall=new CountDownLatch(1);
         Identity identity=new Identity("Samsung SM-L310","SERIAL");
         public boolean pair(String host,int port,String code){pairs++;this.port=port;return true;}
-        public boolean connect(String host,int port)throws IOException{connects++;this.port=port;if(authFail)throw new IOException("Unauthorized");if(connectFailures>0){connectFailures--;throw new java.net.ConnectException("Connection refused");}return true;}
+        public boolean connect(String host,int port)throws Exception{connects++;this.port=port;enteredConnect.countDown();if(connectGate!=null)connectGate.await(5,TimeUnit.SECONDS);if(authFail)throw new IOException("Unauthorized");if(connectFailures>0){connectFailures--;throw new java.net.ConnectException("Connection refused");}return true;}
         public boolean isConnected(){return true;}
-        public Identity identify(){return identity;}
+        public Identity identify()throws IOException{if(identifyFailures>0){identifyFailures--;throw new EOFException("Watch disconnected");}return identity;}
         public void install(File apk,String pkg,long vc,Operation job,Listener listener)throws Exception{
             installs++;this.pkg=pkg;versionCode=vc;if(failTransfer)throw new IOException("Transfer interrupted");job.startInstall();enteredInstall.countDown();listener.stage("Installing on watch…",-1);
             if(blockInstall)Thread.sleep(10000);
