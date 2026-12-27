@@ -1,0 +1,12 @@
+WatchTransfer prototype uses:
+libadb-android 3.1.1 (Muntashir Al-Islam), Apache-2.0 option; includes BSD/MIT portions.
+Source and license: https://github.com/MuntashirAkon/libadb-android/tree/3.1.1
+SPAKE2 Java/Android (transitive), LGPL-3.0.
+Source and license: https://github.com/MuntashirAkon/spake2-java
+Conscrypt Android 2.5.3, Apache-2.0 and BoringSSL notices.
+Source: https://github.com/google/conscrypt/tree/2.5.3
+Bouncy Castle 1.80, MIT-style license.
+Source: https://github.com/bcgit/bc-java/tree/r1rv80
+This development build is intended for private device testing. Review exact resolved
+dependencies, license texts and corresponding-source/relinking requirements before
+distributing a release. No external component has been copied into the app's source.

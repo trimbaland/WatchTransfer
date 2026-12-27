@@ -1,0 +1,39 @@
+name: Android build and tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: JVM protocol smoke test
+        run: bash tests/run-smoke.sh
+      - name: Test and build
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+      - name: Name APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk WatchTransfer-v0.1.0-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WatchTransfer-v0.1.0-debug
+          path: WatchTransfer-v0.1.0-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: QA-reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
