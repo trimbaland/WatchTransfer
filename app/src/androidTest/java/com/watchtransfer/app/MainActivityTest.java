@@ -103,6 +103,22 @@ public class MainActivityTest {
     @Test public void missingIdentityDoesNotPretendPaired()throws Exception{
         seedApk();prefs.edit().putBoolean("paired",true).commit();launch();assertEquals("Pair my watch",label("primary"));
     }
+    @Test public void sharedSignedApkImportsAndBadReplacementPreservesIt()throws Exception{
+        launch();
+        shareFixture("/apk");awaitText("stage","APK ready");
+        String title=label("apk-title");assertNotEquals("No APK selected",title);
+        assertEquals("com.watchtransfer.app.test",prefs.getString("apkPackage",""));
+        shareFixture("/bad");awaitText("stage","Could not open APK");
+        assertEquals(title,label("apk-title"));assertEquals("com.watchtransfer.app.test",prefs.getString("apkPackage",""));
+    }
+    @Test public void cachedApkDisappearingDoesNotClaimReady()throws Exception{
+        seedPairing();seedApk();new File(context.getCacheDir(),"watchtransfer-qa.apk").delete();
+        launch();assertEquals("Choose APK",label("primary"));assertEquals("No APK selected",label("apk-title"));
+    }
+    private void shareFixture(String path){
+        scenario.onActivity(a->a.onNewIntent(new Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
+            .putExtra(Intent.EXTRA_STREAM,android.net.Uri.parse("content://com.watchtransfer.app.test.fixture"+path))));
+    }
     private static final class FakeTransport implements WatchTransport{
         volatile int pairs,installs,port;volatile long versionCode;volatile String pkg;volatile boolean failInstall,blockInstall;
         final CountDownLatch enteredInstall=new CountDownLatch(1);

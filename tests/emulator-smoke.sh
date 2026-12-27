@@ -5,7 +5,7 @@ adb wait-for-device
 adb install -r WatchTransfer-v0.2.0-debug.apk
 adb install -r WatchTransfer-instrumentation.apk
 adb shell am instrument -w -r com.watchtransfer.app.test/androidx.test.runner.AndroidJUnitRunner | tee emulator-evidence/instrumentation.txt
-grep -F 'OK (8 tests)' emulator-evidence/instrumentation.txt
+grep -F 'OK (10 tests)' emulator-evidence/instrumentation.txt
 adb shell pm clear com.watchtransfer.app >/dev/null
 adb shell am start -W -n com.watchtransfer.app/.MainActivity
 sleep 2

@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- CI-only provider serving exactly the test APK or an invalid disposable fixture.
+             Never merged into the WatchTransfer app's manifest. -->
+        <provider android:name="com.watchtransfer.app.TestApkProvider"
+            android:authorities="com.watchtransfer.app.test.fixture"
+            android:exported="true"/>
+    </application>
+</manifest>
