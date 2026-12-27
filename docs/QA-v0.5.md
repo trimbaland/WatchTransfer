@@ -25,3 +25,23 @@ Ollie's real-world report: the first APK installed; wireless debugging was switc
 Physical acceptance: on the S24 and Watch7, install one APK; turn off wireless debugging; turn it on again (do not Pair new device); select and install a second APK. Repeat with watch sleep/wake and Wi-Fi network reconnect. Expected: no re-pairing and no duplicate installs. If it fails, Share the copied connection report (More options → Copy connection report). Wi-Fi client isolation and watch-side radio availability are outside app control.
 
 Reference: Android Developers ADB documentation and AOSP adb_wifi.md describe mDNS discovery and ADB service instance names; Android API 34 NsdManager documents continuous service-info callbacks.
+
+## Verified evidence
+
+Source commit `a5f81c82bc304423b573dad8d9058a7b4ee6160f`. [GitHub Actions run 52182598502](https://github.com/trimbaland/WatchTransfer/actions/runs/52182598502) — both jobs passed.
+
+| Check | Result |
+|---|---|
+| Local JVM smoke | 125/125 passed |
+| JVM unit tests | 25/25 passed |
+| Android 14 emulator instrumentation | 40/40 passed |
+| Second APK after name/IP/port rotation | Passed (zero new pairing calls, one install per action) |
+| Three real libadb TCP/STLS/TLS connections with the retained certificate | Passed (loopback test peer) |
+| Android UI launch, pairing dialog, blank code, large font and relaunch | Passed |
+| APK build, archive integrity, ARM64 native libraries, v0.5 manifest and DEX | Passed |
+| Release signing with disposable QA key | Passed |
+| Android lint | 0 errors, 26 warnings |
+
+Debug APK SHA-256: `bf95cbdfe49cb0da5db2f457d87ae0b205d556f56ae993ca96b7d7ee92b1ddcd`.
+
+An earlier build failed lint on a fabricated callback error code; fixed before the successful run. The emulator's unrelated Pixel Launcher ANR was captured and dismissed by the existing narrow smoke-test handler. No physical Watch7 test was performed; Wi-Fi discovery updates are exercised through the production selection path with synthetic devices and the real Android address-list API, not actual watch broadcasts. The signing key for debug CI builds can differ from a previous installation; the permanent signing workflow still requires the owner's signing secrets.
