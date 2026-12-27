@@ -8,8 +8,8 @@ A phone-first APK installer for Galaxy S24 → Galaxy Watch7 (Wear OS). Original
 
 1. Install the WatchTransfer Android APK on the phone.
 2. On the watch, enable Developer options: Settings → About watch → Software information → tap Software version repeatedly. Open Developer options and enable ADB debugging and Wireless debugging. Allow the network.
-3. On both devices, use the same trusted Wi-Fi. On the watch, open **Pair new device**. On the phone tap **Pair watch**; enter the six-digit code and pairing address (prefilled when one pairing service is discovered).
-4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address; use **Find my watch** if necessary. Use **Manual connect** with this screen's IP:port only if discovery fails.
+3. On both devices, use the same trusted Wi-Fi. On the watch, open **Pair new device**. On the phone tap **Pair my watch**; enter the six-digit code. Enter the pairing address manually only if one pairing service is not discovered automatically.
+4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address; use **Find my watch** if necessary. Use **More options → Enter connection address** with this screen's IP:port only if discovery fails.
 5. Choose a standalone watch APK (or share from Files to WatchTransfer). **Install on watch** (one tap after pairing and choosing the APK), and wait for **Installed on your watch**.
 6. Turn wireless debugging off when done. Next time only enable it and discover the refreshed connection address; pair again only if pairing was revoked.
 

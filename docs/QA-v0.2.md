@@ -29,3 +29,13 @@ Local standalone smoke tests exercise 89 assertions: protocol framing, fragmente
 - User cancels before install: no install started. During install: outcome uncertain, check watch. Stalled library: explicit app restart.
 
 Physical-device checklist remains in QA.md and is mandatory before production claims. Existing v0.1 CI debug builds may have a different signing key; user needs uninstall/reinstall of the PHONE installer only if Android refuses the update. Future stable private signing key remains needed. APKs installed on the watch are not automatically uninstalled. Separate tooling must not publish signing private keys in the repository.
+
+## v0.2.0 build and regression evidence
+
+Application source commit: `e19c11232a3e6e391f205053c1fa02b0c439b80d`.
+
+- [Latest CI run](https://github.com/trimbaland/WatchTransfer/actions/runs/52123472502): build and lint passed; all 17 JVM unit tests passed, 89 standalone smoke assertions passed, and instrumentation explicitly reported `OK (10 tests)` on Android. The final separate screenshot smoke step was interrupted by an Android system dialog, **Pixel Launcher isn't responding**, which covered the otherwise launched WatchTransfer home screen. The workflow is consequently red; it is not an all-green end-to-end run.
+- [Earlier CI run](https://github.com/trimbaland/WatchTransfer/actions/runs/52122566361): build and 8 instrumentation tests plus production-APK launch, pairing dialog, blank-code check, 130% text and relaunch smoke passed. The later source change centers the menu icon at fixed icon size; two additional instrumentation tests and their test fixture were added.
+- Lint: 0 errors, 19 warnings (including SDK/localization, older test dependencies and upstream security compatibility notices).
+- Final APK SHA-256: `b294e40c3a399290a31a1c36123e9907427432c86ee3761768a7698707a7d678`. ZIP integrity and ARM64 native pairing libraries verified.
+- No physical phone/watch available in CI; actual wireless pairing, Wi-Fi interruptions and installed watch behavior remain unverified. Treat the APK as a personal pilot, not a production release.
