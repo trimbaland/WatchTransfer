@@ -27,11 +27,11 @@ jobs:
       - name: Test and build
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
       - name: Name APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk WatchTransfer-v0.1.0-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk WatchTransfer-v0.2.0-debug.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: WatchTransfer-v0.1.0-debug
-          path: WatchTransfer-v0.1.0-debug.apk
+          name: WatchTransfer-v0.2.0-debug
+          path: WatchTransfer-v0.2.0-debug.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -39,3 +39,35 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/reports/lint-results-debug.*
+
+  emulator-smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: WatchTransfer-v0.2.0-debug
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable emulator acceleration
+        run: |
+          if [ ! -e /dev/kvm ]; then echo "KVM is unavailable on this runner"; exit 1; fi
+          sudo chmod 666 /dev/kvm
+      - name: Real Android UI smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: bash tests/emulator-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Emulator-UI-evidence
+          path: emulator-evidence/

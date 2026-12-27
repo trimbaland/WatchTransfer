@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 
 /** Owns a single debug transport; never exposes arbitrary shell commands to the UI. */
-final class AdbClient extends AbsAdbConnectionManager {
+final class AdbClient extends AbsAdbConnectionManager implements WatchTransport {
     private final Context context;
     private final PrivateKey key;
     private final Certificate certificate;
@@ -73,32 +73,41 @@ final class AdbClient extends AbsAdbConnectionManager {
             return TransferCore.readShell(stream.openInputStream(), marker);
         }
     }
-    String identify() throws Exception {
+    @Override public Identity identify() throws Exception {
         String features = command("pm list features");
-        if (features.contains("[Watch exit status") || !features.contains("android.hardware.type.watch")) throw new IOException("This device is not a Wear OS watch. No APK was sent.");
+        if (features.contains("[Watch exit status") || !features.contains("feature:android.hardware.type.watch")) throw new IOException("Not a Wear OS watch. Nothing was installed.");
         String model = command("getprop ro.product.model");
         String manufacturer = command("getprop ro.product.manufacturer");
-        return manufacturer + " " + model;
+        if(model.isBlank()||model.contains("[Watch exit status")||manufacturer.contains("[Watch exit status"))
+            throw new IOException("Could not identify the watch.");
+        String serial = command("getprop ro.serialno");
+        if(serial.isBlank()||serial.equalsIgnoreCase("unknown")||serial.contains("[Watch exit status"))serial="";
+        return new Identity((manufacturer+" "+model).trim(),serial);
     }
-    interface Listener { void stage(String message, int percentage); }
-    void install(File apk, String packageName, Listener listener) throws Exception {
+    @Override public void install(File apk, String packageName, long versionCode, Operation operation, Listener listener) throws Exception {
         if (!TransferCore.PACKAGE.matcher(packageName).matches()) throw new IOException("Invalid package name.");
         String remote = "/data/local/tmp/watchtransfer-" + UUID.randomUUID().toString().replace("-", "") + ".apk";
         try {
+            operation.check();
             listener.stage("Transferring APK…", 0);
             try (AdbStream stream = openStream("sync:"); InputStream file = new FileInputStream(apk)) {
                 TransferCore.push(file, apk.length(), stream.openInputStream(), stream.openOutputStream(), remote,
-                    (sent,total) -> listener.stage("Transferring APK…", (int)(sent * 100 / total)));
+                    (sent,total) -> {operation.check();listener.stage("Transferring APK…", (int)(sent * 100 / total));});
             }
+            operation.startInstall();
             listener.stage("Installing on watch…", -1);
             String outcome = command("pm install -r " + remote);
             if (!TransferCore.installSucceeded(outcome)) throw new IOException(TransferCore.explain(outcome) + "\nWatch response: " + outcome);
+            operation.check();
             listener.stage("Verifying installation…", -1);
             String path = command("pm path " + packageName);
-            if (!path.startsWith("package:") || path.contains("[Watch exit status")) throw new IOException("The watch reported success but the installed package could not be verified.");
+            if (!path.startsWith("package:") || path.contains("[Watch exit status")) throw new IOException("Android reported success but the installed package could not be verified.");
+            String installed=command("pm list packages --show-versioncode "+packageName);
+            if(!TransferCore.versionVerified(installed,packageName,versionCode))
+                throw new IOException("Android reported success, but the exact version could not be verified. Check the watch before retrying.");
         } finally {
             // No uninstall or destructive recovery, even if an update fails.
-            if (isConnected() && !Thread.currentThread().isInterrupted()) {
+            if (!operation.cancelled() && isConnected() && !Thread.currentThread().isInterrupted()) {
                 try { command("rm -f " + remote); } catch (Exception ignored) {}
             }
         }

@@ -40,6 +40,39 @@ public class Smoke {
         retained.destroy();check(!retained.isDestroyed());
         var signature=java.security.Signature.getInstance("SHA256withRSA");signature.initSign(retained);signature.update(bytes);byte[] signed=signature.sign();
         signature.initVerify(pair.getPublic());signature.update(bytes);check(signature.verify(signed));
+        // Exhaustive action matrix and discovery/reconnect permutations.
+        for(int mask=0;mask<16;mask++){
+            boolean busy=(mask&1)!=0,paired=(mask&2)!=0,apk=(mask&4)!=0,ready=(mask&8)!=0;
+            var expected=busy?WatchFlow.Action.BUSY:!paired?WatchFlow.Action.PAIR:!apk?WatchFlow.Action.CHOOSE:!ready?WatchFlow.Action.FIND:WatchFlow.Action.INSTALL;
+            check(WatchFlow.next(busy,paired,apk,ready)==expected);
+        }
+        var old=new WatchFlow.Candidate("watch",new TransferCore.Endpoint("192.168.1.8",4000));
+        var changed=new WatchFlow.Candidate("watch",new TransferCore.Endpoint("192.168.1.9",5000));
+        var unknown=new WatchFlow.Candidate("unknown",new TransferCore.Endpoint("192.168.1.8",6000));
+        var ambiguous=new WatchFlow.Candidate("other",new TransferCore.Endpoint("192.168.1.8",7000));
+        check(WatchFlow.select(List.of(changed),null,"watch","192.168.1.8",false).equals(changed));
+        check(WatchFlow.select(List.of(unknown),null,"watch","192.168.1.8",false)==null);
+        check(WatchFlow.select(List.of(unknown),null,"watch","192.168.1.8",true).equals(unknown));
+        check(WatchFlow.select(List.of(unknown,ambiguous),null,"","192.168.1.8",true)==null);
+        check(WatchFlow.select(List.of(unknown,changed),old,"other","",false).equals(changed));
+        check(WatchFlow.select(List.of(unknown),old,"other","",false)==null);
+        check(WatchFlow.identityMatches("Samsung","serial","Samsung","serial"));
+        check(!WatchFlow.identityMatches("Samsung","serial","Samsung","other"));
+        check(!WatchFlow.identityMatches("Samsung","serial","Samsung",""));
+        check(TransferCore.versionVerified("package:com.example.app versionCode:42","com.example.app",42));
+        check(!TransferCore.versionVerified("package:com.example.app2 versionCode:42","com.example.app",42));
+        check(!TransferCore.versionVerified("package:com.example.app versionCode:41","com.example.app",42));
+        check(!TransferCore.versionVerified("package:com.example.app versionCode:42\n[Watch exit status 1]","com.example.app",42));
+        Operation cancelled=new Operation(0);check(cancelled.cancel());check(!cancelled.cancel());throwsIO(cancelled::startInstall);check(!cancelled.installStarted());
+        Operation late=new Operation(0);late.startInstall();late.cancel();check(late.installStarted());throwsIO(late::check);
+        // Fragmented streams and deterministic protocol sizes around frame boundaries.
+        for(int len:new int[]{1,7,4096,65535,65536,65537,131072,131073}){
+            byte[] sample=new byte[len];new Random(len).nextBytes(sample);
+            ByteArrayOutputStream packet=new ByteArrayOutputStream();
+            InputStream fragment=new ByteArrayInputStream(ack.toByteArray()){@Override public synchronized int read(byte[] b,int off,int n){return super.read(b,off,Math.min(n,1));}};
+            TransferCore.push(new ByteArrayInputStream(sample),len,fragment,packet,path,(n,t)->check(n<=t));
+            check(packet.size()>len);
+        }
         System.out.println("PASS: "+checks+" JVM smoke assertions");
     }
 }

@@ -19,8 +19,10 @@ final class Discovery {
     private final Listener callback;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String,Device> found = new LinkedHashMap<>();
-    private final Set<String> visible = new HashSet<>();
-    private final ArrayDeque<NsdServiceInfo> pending = new ArrayDeque<>();
+    private final Map<String,Integer> visible = new HashMap<>();
+    private record Request(NsdServiceInfo info,int revision,int attempt){}
+    private final ArrayDeque<Request> pending = new ArrayDeque<>();
+    private int revision;
     private final List<NsdManager.DiscoveryListener> active = new ArrayList<>();
     private WifiManager.MulticastLock lock;
     private boolean running, resolving;
@@ -57,14 +59,15 @@ final class Discovery {
             @Override public void onStopDiscoveryFailed(String t, int e) {}
             @Override public void onServiceFound(NsdServiceInfo info) {
                 main.post(() -> {
-                    if (!running || generation != gen || !visible.add(key(info))) return;
-                    pending.add(info); resolveNext();
+                    if (!running || generation != gen || visible.containsKey(key(info))) return;
+                    int rev=++revision;visible.put(key(info),rev);
+                    pending.add(new Request(info,rev,0)); resolveNext();
                 });
             }
             @Override public void onServiceLost(NsdServiceInfo info) {
                 main.post(() -> {
                     if (!running || generation != gen) return;
-                    visible.remove(key(info)); found.remove(key(info)); pending.removeIf(s -> key(s).equals(key(info))); publish();
+                    visible.remove(key(info)); found.remove(key(info)); pending.removeIf(s -> key(s.info()).equals(key(info))); publish();
                 });
             }
         };
@@ -74,28 +77,42 @@ final class Discovery {
     private void resolveNext() {
         if (!running || resolving || pending.isEmpty()) return;
         final int gen = generation;
-        var info = pending.remove(); resolving = true;
+        Request request=pending.remove(); NsdServiceInfo info=request.info();
+        if(!Objects.equals(visible.get(key(info)),request.revision())){resolveNext();return;}
+        resolving=true;
         try {
-            nsd.resolveService(info, new NsdManager.ResolveListener() {
-                @Override public void onResolveFailed(NsdServiceInfo i, int e) {
-                    main.post(() -> { if (generation == gen) { resolving = false; resolveNext(); } });
+            nsd.resolveService(info,new NsdManager.ResolveListener(){
+                @Override public void onResolveFailed(NsdServiceInfo i,int e){
+                    main.post(()->retryOrNext(gen,request));
                 }
-                @Override public void onServiceResolved(NsdServiceInfo i) {
-                    main.post(() -> {
-                        if (generation != gen || !running) return;
-                        resolving = false;
+                @Override public void onServiceResolved(NsdServiceInfo i){
+                    main.post(()->{
+                        if(generation!=gen||!running)return;
+                        resolving=false;
                         try {
-                            if (visible.contains(key(info)) && i.getHost() != null) {
-                                String type = info.getServiceType().contains("pairing") ? PAIR : CONNECT;
-                                var endpoint = new TransferCore.Endpoint(i.getHost().getHostAddress(), i.getPort());
-                                found.put(key(info), new Device(i.getServiceName(),type,endpoint));
+                            if(Objects.equals(visible.get(key(info)),request.revision())&&i.getHost()!=null){
+                                String type=info.getServiceType().contains("pairing")?PAIR:CONNECT;
+                                var endpoint=new TransferCore.Endpoint(i.getHost().getHostAddress(),i.getPort());
+                                found.put(key(info),new Device(i.getServiceName(),type,endpoint));
                             }
-                        } catch (Exception ignored) {}
-                        publish(); resolveNext();
+                        }catch(Exception ignored){}
+                        publish();resolveNext();
                     });
                 }
             });
-        } catch (Exception e) { resolving = false; resolveNext(); }
+        }catch(Exception e){retryOrNext(gen,request);}
+    }
+    private void retryOrNext(int gen,Request request){
+        if(generation!=gen||!running)return;
+        resolving=false;
+        if(request.attempt()<2&&Objects.equals(visible.get(key(request.info())),request.revision())){
+            main.postDelayed(()->{
+                if(generation==gen&&running&&Objects.equals(visible.get(key(request.info())),request.revision())){
+                    pending.add(new Request(request.info(),request.revision(),request.attempt()+1));resolveNext();
+                }
+            },700L*(request.attempt()+1));
+        }
+        resolveNext();
     }
     private void publish() { callback.changed(new ArrayList<>(found.values())); }
 }

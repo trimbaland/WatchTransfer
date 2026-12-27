@@ -62,6 +62,12 @@ final class TransferCore {
             }
         }
     }
+    static boolean versionVerified(String output,String packageName,long expectedVersion) {
+        if(output==null||!PACKAGE.matcher(packageName).matches()||expectedVersion<0||output.contains("[Watch exit status"))return false;
+        String expected="package:"+packageName+" versionCode:"+expectedVersion;
+        for(String line:output.split("\r?\n"))if(line.trim().equals(expected))return true;
+        return false;
+    }
     static boolean installSucceeded(String result) {
         return result != null && result.trim().equals("Success");
     }
@@ -94,6 +100,7 @@ final class TransferCore {
             sent += count; progress.bytes(sent, length);
         }
         if (sent != length) throw new EOFException("APK was incomplete.");
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Transfer cancelled.");
         writeHeader(out, "DONE", (int)(System.currentTimeMillis() / 1000)); out.flush();
         String result = new String(readExact(reply, 4), StandardCharsets.US_ASCII);
         int size = readInt(reply);
@@ -105,6 +112,7 @@ final class TransferCore {
     static byte[] readExact(InputStream in, int length) throws IOException {
         byte[] bytes = new byte[length]; int offset = 0;
         while (offset < length) {
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cancelled");
             int n = in.read(bytes, offset, length - offset);
             if (n < 0) throw new EOFException("Watch disconnected.");
             if (n > 0) offset += n;

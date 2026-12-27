@@ -3,13 +3,10 @@ package com.watchtransfer.app;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
-import android.database.Cursor;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
-import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.*;
 import android.widget.*;
@@ -17,342 +14,439 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** Phone-only installer. Every new target is explicitly confirmed before sending an APK. */
+/** A single primary action that takes the user through setup, selection and installation. */
 public final class MainActivity extends Activity {
-    private static final int BG=0xfff5f6f2, WHITE=0xffffffff, INK=0xff162924, MUTED=0xff50635d, GREEN=0xff145c4d, PALE=0xffe1efdf, LINE=0xffdce4dd, RED=0xffa13c31;
+    private static final int BG=0xfff5f6f2, WHITE=0xffffffff, INK=0xff162924, MUTED=0xff50635d, GREEN=0xff145c4d, PALE=0xffe1efdf, RED=0xffa13c31;
     private static final int PICK_APK=101;
+    private static final long STALL_MS=90_000,CANCEL_GRACE_MS=8_000;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService work=Executors.newSingleThreadExecutor();
     private Discovery discovery;
     private List<Discovery.Device> devices=List.of();
-    private android.content.SharedPreferences prefs;
-    private LinearLayout body, statusPanel;
-    private TextView watchTitle, watchDetail, fileTitle, fileDetail, stageText, resultText, recentText;
-    private Button findBtn, pairBtn, manualBtn, chooseBtn, sendBtn, cancelBtn;
+    private SharedPreferences prefs;
+    private LinearLayout body,statusPanel,apkCard;
+    private TextView watchTitle,watchDetail,fileTitle,fileDetail,stageText,resultText,recentText;
+    private Button action,options,changeApk,cancelBtn;
     private ProgressBar progress;
     private File apk;
-    private EditText pendingPairAddress;
-    private String packageName="", label="", version="", model="";
-    private TransferCore.Endpoint selected;
-    private String selectedService="";
-    private boolean busy, destroyed, paired;
-    private volatile boolean cancelled;
-    private volatile AdbClient activeClient;
+    private long versionCode=-1;
+    private String packageName="",label="",version="";
+    private boolean paired,destroyed,foreground;
+    private String preferredService="",pairedHost="",expectedModel="",expectedSerial="";
+    private boolean firstConnection;
+    private WatchFlow.Candidate manual,selected;
+    private volatile Operation active;
+    private volatile WatchTransport transport;
+    private volatile InputStream activeInput;
+    private long cancelledAt;
     private int lastPercent=-2;
-    private long lastStageAt;
     private String lastStage="";
-    private final Runnable watchdog = new Runnable() {
-        @Override public void run() {
-            if (!busy || destroyed) return;
-            if (SystemClock.elapsedRealtime()-lastStageAt > 90_000 && !cancelled) {
-                cancelled=true; stage("Connection stalled — stopping…",-1); closeTransport();
+    private EditText pairAddress;
+    private TextView pairAddressStatus;
+    private LinearLayout pairManual;
+    private Button pairAddressButton;
+    private boolean pairManualOpened,pairPickedManually;
+    private WatchTransport.Factory factory=()->new AdbClient(this);
+    private AlertDialog findDialog;
+    private final Runnable watchdog=new Runnable(){
+        @Override public void run(){
+            Operation job=active;if(job==null||destroyed)return;
+            long now=SystemClock.elapsedRealtime();
+            if(!job.cancelled()&&now-job.lastActivity>STALL_MS)requestCancel(job,true);
+            if(job.cancelled()&&now-cancelledAt>CANCEL_GRACE_MS){
+                stageText.setText("Connection did not respond");
+                resultText.setText(WatchFlow.cancelledMessage(job.installStarted())+" Restart WatchTransfer to recover.");
+                cancelBtn.setText("Restart WatchTransfer");cancelBtn.setOnClickListener(v->restartApp());
             }
-            main.postDelayed(this,5000);
+            main.postDelayed(this,1000);
         }
     };
-    @Override public void onCreate(Bundle state) {
-        super.onCreate(state); prefs=getSharedPreferences("watch",MODE_PRIVATE);
-        paired=prefs.getBoolean("paired",false);
-        buildUi();
-        discovery=new Discovery(this, d -> {
-            devices=d;refreshWatch();
-            if(pendingPairAddress!=null&&pendingPairAddress.getText().length()==0) {
-                var pairOptions=d.stream().filter(x->x.type().equals(Discovery.PAIR)).collect(java.util.stream.Collectors.toList());
-                if(pairOptions.size()==1)pendingPairAddress.setText(pairOptions.get(0).endpoint().toString());
-            }
-        });
-        if (state!=null) {
-            String file=state.getString("apk");
-            if(file!=null) {
-                File candidate=new File(getCacheDir(),new File(file).getName());
-                if(candidate.isFile()) { apk=candidate; packageName=state.getString("package",""); label=state.getString("label",""); version=state.getString("version",""); }
-            }
-        }
-        refreshFile(); refreshWatch(); refreshRecent();
-        if (state==null) handleShare(getIntent());
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);
+        prefs=getSharedPreferences("watch",MODE_PRIVATE);
+        paired=prefs.getBoolean("paired",false)&&new File(getNoBackupFilesDir(),"adb-identity.bin").isFile();
+        preferredService=paired?prefs.getString("service",""):"";
+        pairedHost=paired?prefs.getString("host",""):"";
+        expectedModel=paired?prefs.getString("model",""):"";
+        expectedSerial=paired?prefs.getString("serial",""):"";
+        firstConnection=paired&&prefs.getBoolean("first",false);
+        restoreApk();
+        buildUi();discovery=new Discovery(this,this::updateDevices);
+        refresh();refreshRecent();
+        if(state==null)handleShare(getIntent());
     }
-    @Override protected void onStart() { super.onStart(); discovery.start(); }
-    @Override protected void onStop() { discovery.stop(); super.onStop(); }
-    @Override protected void onDestroy() {
-        destroyed=true; cancelled=true; main.removeCallbacksAndMessages(null); closeTransport(); work.shutdownNow(); super.onDestroy();
+    @Override protected void onStart(){super.onStart();foreground=true;discovery.start();}
+    @Override protected void onStop(){foreground=false;discovery.stop();super.onStop();}
+    @Override protected void onDestroy(){
+        destroyed=true;
+        Operation job=active;if(job!=null){job.cancel();interrupt(job);}
+        main.removeCallbacksAndMessages(null);work.shutdownNow();super.onDestroy();
     }
-    @Override protected void onSaveInstanceState(Bundle s) {
-        super.onSaveInstanceState(s);
-        if(apk!=null) { s.putString("apk",apk.getName()); s.putString("package",packageName); s.putString("label",label); s.putString("version",version); }
-    }
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); handleShare(intent); }
-    @SuppressWarnings("deprecation") private void handleShare(Intent intent) {
-        if(intent==null) return;
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);handleShare(intent);}
+    @SuppressWarnings("deprecation") private void handleShare(Intent intent){
+        if(intent==null)return;
         Uri uri=null;
-        if(Intent.ACTION_SEND.equals(intent.getAction())) uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);
-        else if(Intent.ACTION_VIEW.equals(intent.getAction())) uri=intent.getData();
-        if(uri!=null) {
-            if(busy) { toast("Finish the current operation, then share the APK again."); return; }
-            loadApk(uri);
+        if(Intent.ACTION_SEND.equals(intent.getAction())){
+            Object value=intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if(value instanceof Uri)uri=(Uri)value;
+            else if(intent.getClipData()!=null&&intent.getClipData().getItemCount()==1)uri=intent.getClipData().getItemAt(0).getUri();
+        }else if(Intent.ACTION_VIEW.equals(intent.getAction()))uri=intent.getData();
+        if(uri!=null){if(active!=null){toast("Finish the current operation, then share the APK again.");return;}loadApk(uri);}
+    }
+
+    private void restoreApk(){
+        String file=prefs.getString("apkFile","");
+        if(file.isEmpty()||!file.matches("watchtransfer-[0-9a-zA-Z_-]+\\.apk"))return;
+        File candidate=new File(getCacheDir(),file);
+        String pkg=prefs.getString("apkPackage","");long vc=prefs.getLong("apkVersionCode",-1);
+        if(candidate.isFile()&&candidate.length()>0&&TransferCore.PACKAGE.matcher(pkg).matches()&&vc>=0){
+            apk=candidate;packageName=pkg;versionCode=vc;label=prefs.getString("apkLabel",pkg);version=prefs.getString("apkVersion","");
         }
     }
-    private int dp(float n) { return (int)(n*getResources().getDisplayMetrics().density+.5f); }
-    private GradientDrawable bg(int color, int radius) { GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g; }
-    private TextView text(String value, int sp, int color, boolean bold) {
+    private void saveApk(){
+        prefs.edit().putString("apkFile",apk.getName()).putString("apkPackage",packageName).putLong("apkVersionCode",versionCode)
+            .putString("apkLabel",label).putString("apkVersion",version).apply();
+    }
+    private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+    private GradientDrawable bg(int color,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g;}
+    private TextView text(String value,int sp,int color,boolean bold){
         TextView v=new TextView(this);v.setText(value);v.setTextSize(sp);v.setTextColor(color);v.setLineSpacing(dp(2),1);
-        if(bold) v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL)); return v;
+        if(bold)v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return v;
     }
-    private LinearLayout column() { LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l; }
-    private LinearLayout card() { LinearLayout c=column();c.setBackground(bg(WHITE,22));c.setPadding(dp(19),dp(17),dp(19),dp(17));return c; }
-    private void add(LinearLayout parent, View child, int top) {
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(top);parent.addView(child,p);
-    }
-    private Button button(String name, boolean primary, Runnable action) {
-        Button b=new Button(this); b.setAllCaps(false);b.setText(name);b.setTextSize(15);b.setTextColor(primary?WHITE:GREEN);
+    private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    private LinearLayout card(){LinearLayout c=column();c.setBackground(bg(WHITE,20));c.setPadding(dp(18),dp(16),dp(18),dp(16));return c;}
+    private void add(LinearLayout parent,View child,int top){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(top);parent.addView(child,p);}
+    private Button button(String name,boolean primary,Runnable click){
+        Button b=new Button(this);b.setAllCaps(false);b.setText(name);b.setTextSize(16);b.setTextColor(primary?WHITE:GREEN);
         b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));b.setBackground(bg(primary?GREEN:PALE,14));
-        b.setMinHeight(dp(52));b.setPadding(dp(14),dp(12),dp(14),dp(12));b.setOnClickListener(v->action.run());
-        return b;
+        b.setMinHeight(dp(52));b.setPadding(dp(14),dp(12),dp(14),dp(12));b.setOnClickListener(v->click.run());return b;
     }
-    private void buildUi() {
+    private void buildUi(){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
-        body=column();body.setPadding(dp(20),dp(19),dp(20),dp(26));scroll.addView(body);
-        TextView title=text("WatchTransfer",30,INK,true);add(body,title,2);
-        add(body,text("Send APKs straight to your watch.",15,MUTED,false),4);
-        LinearLayout watch=card(); add(body,watch,23);
+        body=column();body.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(body);
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title=text("WatchTransfer",28,INK,true);
+        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        options=button("⋮",false,this::showOptions);options.setTextSize(24);options.setContentDescription("More options");options.setTag("options");
+        header.addView(options,new LinearLayout.LayoutParams(dp(52),dp(52)));add(body,header,0);
+
+        LinearLayout watch=card();add(body,watch,20);
         add(watch,text("YOUR WATCH",12,GREEN,true),0);
-        watchTitle=text("Galaxy Watch7",23,INK,true);add(watch,watchTitle,5);
-        watchDetail=text("Looking for wireless debugging…",14,MUTED,false);add(watch,watchDetail,6);
-        findBtn=button("Find my watch",false,this::chooseWatch);add(watch,findBtn,15);
-        LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);
-        pairBtn=button("Pair watch",false,this::showPair);manualBtn=button("Manual connect",false,this::manualConnect);
-        LinearLayout.LayoutParams half=new LinearLayout.LayoutParams(0,-2,1);half.rightMargin=dp(6);actions.addView(pairBtn,half);
-        actions.addView(manualBtn,new LinearLayout.LayoutParams(0,-2,1));add(watch,actions,8);
-        LinearLayout file=card();add(body,file,14);add(file,text("APK TO SEND",12,GREEN,true),0);
-        fileTitle=text("Choose an APK",20,INK,true);add(file,fileTitle,7);
-        fileDetail=text("Select a watch APK, or share it from a download.",14,MUTED,false);add(file,fileDetail,6);
-        chooseBtn=button("Choose APK",false,()->{
-            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_APK);
-        });add(file,chooseBtn,15);
-        sendBtn=button("Send to watch",true,this::send);add(body,sendBtn,18);
-        statusPanel=card();add(body,statusPanel,14);statusPanel.setVisibility(View.GONE);
-        stageText=text("",17,INK,true);add(statusPanel,stageText,0);
+        watchTitle=text("Galaxy Watch7",22,INK,true);watchTitle.setTag("watch-title");add(watch,watchTitle,5);
+        watchDetail=text("",15,MUTED,false);watchDetail.setTag("watch-status");add(watch,watchDetail,7);
+
+        apkCard=card();add(body,apkCard,12);
+        add(apkCard,text("APK TO INSTALL",12,GREEN,true),0);
+        fileTitle=text("No APK selected",20,INK,true);fileTitle.setTag("apk-title");add(apkCard,fileTitle,6);
+        fileDetail=text("",14,MUTED,false);add(apkCard,fileDetail,5);
+        changeApk=button("Choose APK",false,this::pickApk);changeApk.setTag("choose-apk");add(apkCard,changeApk,12);
+
+        action=button("Pair my watch",true,this::primaryAction);action.setTag("primary");add(body,action,16);
+        statusPanel=card();statusPanel.setTag("result-panel");add(body,statusPanel,12);statusPanel.setVisibility(View.GONE);
+        stageText=text("",17,INK,true);stageText.setTag("stage");stageText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(statusPanel,stageText,0);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);add(statusPanel,progress,10);
-        resultText=text("",14,MUTED,false);resultText.setTextIsSelectable(true);add(statusPanel,resultText,8);
-        cancelBtn=button("Cancel transfer",false,()->{cancelled=true;stage("Stopping safely…",-1); closeTransport();});add(statusPanel,cancelBtn,12);
-        recentText=text("",14,MUTED,false);add(body,recentText,15);
-        Button help=button("Setup & troubleshooting",false,this::help);add(body,help,10);
-        Button forget=button("Forget pairing",false,this::forget);add(body,forget,8);
+        resultText=text("",14,MUTED,false);resultText.setTag("result");resultText.setTextIsSelectable(true);add(statusPanel,resultText,7);
+        cancelBtn=button("Cancel",false,()->{Operation job=active;if(job!=null)requestCancel(job,false);});cancelBtn.setTag("cancel");add(statusPanel,cancelBtn,10);
+        recentText=text("",13,MUTED,false);add(body,recentText,14);
         setContentView(scroll);
     }
-    private void refreshWatch() {
-        if(busy) return;
-        String saved=prefs.getString("service","");
-        if(!selectedService.isEmpty()) {
-            Discovery.Device updated=devices.stream().filter(d->d.type().equals(Discovery.CONNECT)&&d.name().equals(selectedService)).findFirst().orElse(null);
-            if(updated!=null) selected=updated.endpoint(); else { selected=null; }
-        }
-        if(selected==null && paired && !saved.isEmpty()) {
-            // Exact remembered service only. Never silently select an unknown discovery target.
-            devices.stream().filter(d->d.type().equals(Discovery.CONNECT)&&d.name().equals(saved)).findFirst().ifPresent(d->{selected=d.endpoint();selectedService=d.name();model=prefs.getString("model","Galaxy Watch7");});
-        }
-        watchTitle.setText(model.isEmpty()?"Galaxy Watch7":model);
-        if(selected!=null) watchDetail.setText((paired?"Pairing saved • ":"")+"Watch address ready\n"+selected);
-        else watchDetail.setText(paired?"Pairing saved. Enable wireless debugging on your watch to reconnect.":"One-time setup: enable wireless debugging and pair your watch.");
-        findBtn.setText(selected==null?"Find my watch":"Change watch");
-        pairBtn.setText(paired?"Pair again":"Pair watch"); controls();
+    private List<WatchFlow.Candidate> connections(){
+        return devices.stream().filter(d->d.type().equals(Discovery.CONNECT)).map(d->new WatchFlow.Candidate(d.name(),d.endpoint())).toList();
     }
-    private void refreshFile() {
-        fileTitle.setText(apk==null?"Choose an APK":label);
-        fileDetail.setText(apk==null?"Select a watch APK, or share it from a download.":version+"  •  "+String.format(Locale.UK,"%.1f MB",apk.length()/1048576d)+"\n"+packageName);
-        controls();
+    // One route for both real NSD callbacks and deterministic Android UI tests.
+    void updateDevices(List<Discovery.Device> next){
+        if(destroyed)return;
+        devices=List.copyOf(next);
+        refresh();
+        updatePairAddress();
+        if(findDialog!=null&&findDialog.isShowing()&&selected!=null){findDialog.dismiss();findDialog=null;}
     }
-    private void refreshRecent() {
+    private void refresh(){
+        if(active==null&&paired){
+            selected=WatchFlow.select(connections(),manual,preferredService,pairedHost,firstConnection||!expectedSerial.isBlank());
+        }else if(!paired)selected=null;
+        watchTitle.setText(expectedModel.isBlank()?"Galaxy Watch7":expectedModel);
+        if(!paired)watchDetail.setText("One-time setup required.");
+        else if(selected!=null)watchDetail.setText(manual!=null?"Manual address ready to connect.":"Watch found · ready to connect.");
+        else watchDetail.setText("Pairing saved. Turn on wireless debugging on your watch.");
+        fileTitle.setText(apk==null?"No APK selected":label);
+        fileDetail.setText(apk==null?"Share a downloaded watch APK here, or choose one from Files.":version+" · "+String.format(Locale.UK,"%.1f MB",apk.length()/1048576d));
+        WatchFlow.Action next=WatchFlow.next(active!=null,paired,apk!=null,selected!=null);
+        action.setText(next.label);action.setEnabled(next!=WatchFlow.Action.BUSY);action.setAlpha(action.isEnabled()?1f:.60f);
+        // Do not duplicate the main Choose APK action. Choosing a file before pairing remains possible.
+        changeApk.setVisibility(next==WatchFlow.Action.CHOOSE?View.GONE:View.VISIBLE);
+        changeApk.setEnabled(active==null);changeApk.setText(apk==null?"Choose APK":"Change APK");
+        options.setEnabled(active==null);
+    }
+    private void refreshRecent(){
         String last=prefs.getString("last","");
-        recentText.setText(last.isEmpty()?"No installations yet.": "Last verified install\n"+last);
+        recentText.setVisibility(last.isEmpty()?View.GONE:View.VISIBLE);recentText.setText(last.isEmpty()?"":"Last verified install: "+last);
     }
-    private void controls() {
-        boolean ready=!busy;
-        findBtn.setEnabled(ready);pairBtn.setEnabled(ready);manualBtn.setEnabled(ready);chooseBtn.setEnabled(ready);
-        sendBtn.setEnabled(ready&&apk!=null&&selected!=null&&paired);
-        sendBtn.setAlpha(sendBtn.isEnabled()?1f:.47f);
-        sendBtn.setText(busy?"Working…":"Send to watch");
-    }
-    private void chooseWatch() {
-        List<Discovery.Device> options=devices.stream().filter(d->d.type().equals(Discovery.CONNECT)).collect(java.util.stream.Collectors.toList());
-        if(options.isEmpty()) {
-            new AlertDialog.Builder(this).setTitle("Watch not found yet").setMessage("On your watch, open Settings → Developer options → Wireless debugging. Keep that screen open and make sure both devices use the same Wi-Fi. If discovery is blocked, enter the connection address manually.").setPositiveButton("Try again",(d,w)->{discovery.stop();discovery.start();}).setNeutralButton("Manual address",(d,w)->manualConnect()).setNegativeButton("Close",null).show();return;
+    private void primaryAction(){
+        switch(WatchFlow.next(active!=null,paired,apk!=null,selected!=null)){
+            case PAIR -> showPair();
+            case CHOOSE -> pickApk();
+            case FIND -> findWatch();
+            case INSTALL -> send();
+            default -> {}
         }
-        String[] names=options.stream().map(d->d.name()+"\n"+d.endpoint()).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("Choose your watch’s address").setItems(names,(dialog,i)->{
-            var c=options.get(i);selected=c.endpoint();selectedService=c.name(); model="Galaxy Watch7";
-            refreshWatch();
-        }).setNegativeButton("Cancel",null).show();
     }
-    private EditText field(String hint, String initial, int type) {
-        EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(initial);e.setInputType(type);return e;
+    private void pickApk(){
+        if(active!=null)return;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_APK);
     }
-    private LinearLayout dialogBody() { LinearLayout l=column();l.setPadding(dp(24),dp(8),dp(24),dp(8));return l; }
-    private void showPair() {
-        List<Discovery.Device> options=devices.stream().filter(d->d.type().equals(Discovery.PAIR)).collect(java.util.stream.Collectors.toList());
-        LinearLayout layout=dialogBody();
-        add(layout,text("On the watch: Wireless debugging → Pair new device. Leave the pairing screen open.",15,INK,false),0);
-        EditText address=field("Pairing IP:port",options.size()==1?options.get(0).endpoint().toString():"",InputType.TYPE_CLASS_TEXT);
-        add(layout,address,10);pendingPairAddress=address;
-        if(options.size()>1) {
-            Button pick=button("Choose discovered pairing address",false,()->new AlertDialog.Builder(this).setItems(options.stream().map(x->x.endpoint().toString()).toArray(String[]::new),(d,i)->address.setText(options.get(i).endpoint().toString())).show());add(layout,pick,5);
-        }
-        EditText code=field("6-digit pairing code","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);add(layout,code,7);
-        add(layout,text("This address is for pairing only. The connection port is different.",13,MUTED,false),9);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Pair your watch").setView(layout).setNegativeButton("Cancel",null).setPositiveButton("Pair",null).create();
-        dialog.setOnDismissListener(d->pendingPairAddress=null);
-        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
-            try {
-                var ep=TransferCore.Endpoint.parse(address.getText().toString());String pin=code.getText().toString();
-                if(!TransferCore.validCode(pin)) { code.setError("Enter all six digits");return; }
-                dialog.dismiss();doPair(ep,pin);
-            } catch(IllegalArgumentException e){address.setError(e.getMessage());}
+    private void showOptions(){
+        if(active!=null)return;
+        PopupMenu menu=new PopupMenu(this,options);
+        menu.getMenu().add(0,1,0,"Find / change watch");
+        menu.getMenu().add(0,2,1,paired?"Pair again":"Pair watch");
+        if(paired)menu.getMenu().add(0,3,2,"Enter connection address");
+        menu.getMenu().add(0,4,3,"Help & troubleshooting");
+        if(paired||new File(getNoBackupFilesDir(),"adb-identity.bin").exists())menu.getMenu().add(0,5,4,"Forget pairing");
+        menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
+            case 1 -> {if(!paired)showPair();else chooseWatch();}
+            case 2 -> showPair();
+            case 3 -> manualConnect();
+            case 4 -> help();
+            case 5 -> forget();
+        }return true;});menu.show();
+    }
+    private void findWatch(){
+        if(active!=null)return;
+        refresh();if(selected!=null){toast("Watch found.");return;}
+        if(!connections().isEmpty()){chooseWatch();return;}
+        findDialog=new AlertDialog.Builder(this).setTitle("Looking for your watch…")
+            .setMessage("Turn on Wireless debugging on the watch. Keep both devices on the same Wi-Fi. WatchTransfer will find the updated port automatically.")
+            .setNeutralButton("Enter address",(d,w)->manualConnect()).setNegativeButton("Close",null).create();
+        findDialog.show();discovery.stop();discovery.start();
+        main.postDelayed(()->{
+            if(destroyed||findDialog==null||!findDialog.isShowing())return;
+            if(!connections().isEmpty()){findDialog.dismiss();findDialog=null;chooseWatch();}
+            else findDialog.setMessage("Watch not found yet. Check Wi-Fi and keep Wireless debugging open. You can also enter the address from that screen.");
+        },6000);
+    }
+    private void chooseWatch(){
+        if(active!=null)return;
+        List<WatchFlow.Candidate> list=connections();
+        if(list.isEmpty()){findWatch();return;}
+        String[] names=list.stream().map(c->c.endpoint().toString()+(c.service().equals(preferredService)?" · saved watch":"")).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Choose the address shown on your watch").setItems(names,(d,i)->{
+            WatchFlow.Candidate chosen=list.get(i);
+            // Explicitly chosen address wins even if an old service is also advertising.
+            manual=chosen;selected=chosen;refresh();
+        }).setNeutralButton("Enter address",(d,w)->manualConnect()).setNegativeButton("Cancel",null).show();
+    }
+    private EditText field(String hint,String initial,int type){EditText e=new EditText(this);e.setSingleLine(true);e.setHint(hint);e.setText(initial);e.setInputType(type);return e;}
+    private LinearLayout dialogBody(){LinearLayout l=column();l.setPadding(dp(24),dp(8),dp(24),dp(8));return l;}
+    private void showPair(){
+        if(active!=null)return;
+        LinearLayout l=dialogBody();
+        add(l,text("On your watch, open Settings → Developer options → Wireless debugging → Pair new device.",15,INK,false),0);
+        EditText code=field("6-digit code","",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        code.setTag("pair-code");add(l,code,8);
+        pairAddressStatus=text("Looking for pairing address…",14,MUTED,false);add(l,pairAddressStatus,10);
+        pairAddressButton=button("Enter address manually",false,()->{
+            pairManualOpened=!pairManualOpened;pairManual.setVisibility(pairManualOpened?View.VISIBLE:View.GONE);
+            pairAddressButton.setText(pairManualOpened?"Hide address":"Enter address manually");
+            if(pairManualOpened)pairAddress.requestFocus();
+        });add(l,pairAddressButton,8);
+        pairManual=column();pairAddress=field("Pairing IP:port","",InputType.TYPE_CLASS_TEXT);pairAddress.setTag("pair-address");
+        add(pairManual,pairAddress,0);add(pairManual,text("Use the address next to the six-digit code, not the main debugging address.",13,MUTED,false),4);
+        add(l,pairManual,7);pairManualOpened=false;pairPickedManually=false;pairManual.setVisibility(View.GONE);
+        pairAddress.setOnFocusChangeListener((v,focus)->{if(focus)pairPickedManually=true;});
+        updatePairAddress();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Pair your Galaxy Watch").setView(l)
+            .setNeutralButton("Setup help",(d,w)->help()).setNegativeButton("Cancel",null).setPositiveButton("Pair",null).create();
+        dialog.setOnDismissListener(d->{pairAddress=null;pairAddressStatus=null;pairManual=null;pairAddressButton=null;});
+        dialog.setOnShowListener(d->dialog.getButton(-1).setOnClickListener(v->{
+            String pin=code.getText().toString();
+            if(!TransferCore.validCode(pin)){code.setError("Enter all six digits");return;}
+            try{
+                TransferCore.Endpoint endpoint=TransferCore.Endpoint.parse(pairAddress.getText().toString());
+                dialog.dismiss();doPair(endpoint,pin);
+            }catch(IllegalArgumentException e){pairManualOpened=true;pairManual.setVisibility(View.VISIBLE);pairAddressButton.setText("Hide address");pairAddress.setError("Enter the pairing IP:port shown on the watch.");pairAddress.requestFocus();}
         }));dialog.show();
     }
-    private void doPair(TransferCore.Endpoint ep,String code) {
-        begin("Pairing securely…");
+    private void updatePairAddress(){
+        if(pairAddress==null||pairAddressStatus==null)return;
+        List<Discovery.Device> pairs=devices.stream().filter(d->d.type().equals(Discovery.PAIR)).toList();
+        if(!pairPickedManually){
+            if(pairs.size()==1){
+                pairAddress.setText(pairs.get(0).endpoint().toString());pairAddressStatus.setText("Pairing address found automatically.");
+            }else{
+                pairAddress.setText("");pairAddressStatus.setText(pairs.isEmpty()?"Looking for pairing address…":"More than one device found. Enter your watch’s pairing address.");
+            }
+        }
+    }
+    private void doPair(TransferCore.Endpoint endpoint,String pin){
+        Operation job=begin("Pairing…");
         work.execute(()->{
-            try {
-                AdbClient client=new AdbClient(this);activeClient=client;
-                if(!client.pair(ep.host(),ep.port(),code))throw new IOException("The watch did not accept the pairing code.");
-                if(cancelled)throw new InterruptedIOException();
-                main.post(()->{
-                    paired=true; selected=null;selectedService="";model="";
-                    prefs.edit().putBoolean("paired",true).remove("service").remove("model").apply();
-                    // A newly paired host can be matched by live discovery if it is unique.
-                    var matching=devices.stream().filter(d->d.type().equals(Discovery.CONNECT)&&d.endpoint().host().equals(ep.host())).collect(java.util.stream.Collectors.toList());
-                    if(matching.size()==1) { selected=matching.get(0).endpoint();selectedService=matching.get(0).name(); }
-                    finish("Paired successfully",selected==null?"Return to the main Wireless debugging screen, then tap Find my watch or enter its connection address.":"Your watch is ready. Choose an APK to send.",true);
-                });
-            }catch(Exception e){fail("Could not pair","Open a fresh pairing screen, check the six-digit code and pairing port, and try again.",new IOException(e.getClass().getSimpleName()));}
-            finally {closeActive();}
+            job.worker=Thread.currentThread();
+            boolean ok=false;
+            try{
+                job.check();WatchTransport c=factory.create();transport=c;job.check();
+                if(!c.pair(endpoint.host(),endpoint.port(),pin))throw new IOException("The watch did not accept the pairing code.");
+                job.check();ok=true;
+            }catch(Exception ignored){}finally{closeTransport();}
+            boolean success=ok;
+            main.post(()->{
+                if(!current(job))return;
+                if(job.cancelled()){finishCancelled(job);return;}
+                if(!success){finish(job,"Could not pair","Open a fresh pairing screen and check the six-digit code and pairing address.",false);return;}
+                // Persist authorization immediately; connection advertisements often arrive later.
+                paired=true;pairedHost=endpoint.host();preferredService="";expectedModel="";expectedSerial="";firstConnection=true;manual=null;
+                prefs.edit().putBoolean("paired",true).putString("host",pairedHost).putBoolean("first",true).remove("service").remove("model").remove("serial").apply();
+                finish(job,"Paired","Return to the main Wireless debugging screen on your watch.",true);
+            });
         });
     }
-    private void manualConnect() {
+    private void manualConnect(){
+        if(!paired){showPair();return;}
         LinearLayout l=dialogBody();
-        add(l,text("Use the IP address and port on the main Wireless debugging screen — not Pair new device.",15,INK,false),0);
-        EditText address=field("Connection IP:port","",InputType.TYPE_CLASS_TEXT);add(l,address,10);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Connect manually").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Use address",null).create();
-        d.setOnShowListener(v->d.getButton(-1).setOnClickListener(x->{
-            try { selected=TransferCore.Endpoint.parse(address.getText().toString());selectedService="";model="Galaxy Watch7";d.dismiss();refreshWatch();}
+        add(l,text("Use the IP address and port on the main Wireless debugging screen, not Pair new device.",15,INK,false),0);
+        EditText address=field("Connection IP:port","",InputType.TYPE_CLASS_TEXT);add(l,address,8);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connection address").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Use address",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(-1).setOnClickListener(x->{
+            try{var endpoint=TransferCore.Endpoint.parse(address.getText().toString());manual=new WatchFlow.Candidate("",endpoint);dialog.dismiss();refresh();}
             catch(IllegalArgumentException e){address.setError(e.getMessage());}
-        }));d.show();
+        }));dialog.show();
     }
-    @Override protected void onActivityResult(int request,int result,Intent data) {
-        super.onActivityResult(request,result,data);
-        if(request==PICK_APK&&result==RESULT_OK&&data!=null&&data.getData()!=null)loadApk(data.getData());
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);if(request==PICK_APK&&result==RESULT_OK&&data!=null&&data.getData()!=null)loadApk(data.getData());
     }
-    private void loadApk(Uri uri) {
-        if(busy)return;
-        if(!"content".equals(uri.getScheme())) {toast("Choose the APK from your phone’s Files app.");return;}
-        begin("Checking APK…");
+    private void loadApk(Uri uri){
+        if(active!=null)return;
+        if(!"content".equals(uri.getScheme())){toast("Choose the APK from your phone’s Files app.");return;}
+        Operation job=begin("Checking APK…");
         work.execute(()->{
-            File incoming=null;
-            try {
-                incoming=File.createTempFile("watchtransfer-",".apk",getCacheDir());
+            job.worker=Thread.currentThread();File incoming=null;
+            try{
+                job.check();incoming=File.createTempFile("watchtransfer-",".apk",getCacheDir());
                 try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(incoming)){
-                    if(in==null)throw new IOException("File cannot be opened.");
+                    activeInput=in;if(in==null)throw new IOException("File cannot be opened.");
                     byte[] buf=new byte[65536];long total=0;int n;
-                    while((n=in.read(buf))!=-1){if(cancelled)throw new InterruptedIOException();total+=n;if(total>TransferCore.MAX_APK)throw new IOException("APK exceeds the 512 MB pilot limit.");out.write(buf,0,n);}
-                }
-                PackageInfo info=getPackageManager().getPackageArchiveInfo(incoming.getAbsolutePath(),0);
-                if(info==null||info.applicationInfo==null||!TransferCore.PACKAGE.matcher(info.packageName).matches())throw new IOException("Choose a valid standalone APK, not a ZIP, AAB or split bundle.");
+                    while((n=in.read(buf))!=-1){job.check();job.lastActivity=SystemClock.elapsedRealtime();total+=n;if(total>TransferCore.MAX_APK)throw new IOException("APK exceeds the 512 MB limit.");out.write(buf,0,n);}
+                }finally{activeInput=null;}
+                job.check();
+                PackageInfo info=getPackageManager().getPackageArchiveInfo(incoming.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
+                if(info==null||info.applicationInfo==null||info.signingInfo==null||!TransferCore.PACKAGE.matcher(info.packageName).matches()||info.splitNames!=null&&info.splitNames.length>0)
+                    throw new IOException("Choose a valid, signed, standalone watch APK. ZIP, AAB and split bundles are not supported.");
+                if(getPackageName().equals(info.packageName))throw new IOException("This is WatchTransfer itself. Install it on your phone, not the watch.");
                 info.applicationInfo.sourceDir=incoming.getAbsolutePath();info.applicationInfo.publicSourceDir=incoming.getAbsolutePath();
-                String newLabel=String.valueOf(info.applicationInfo.loadLabel(getPackageManager()));
-                String newPackage=info.packageName,newVersion=info.versionName==null?"Version "+info.getLongVersionCode(): "v"+info.versionName;
-                File ready=incoming;incoming=null;
+                String newLabel=String.valueOf(info.applicationInfo.loadLabel(getPackageManager())),newPkg=info.packageName;
+                String newVersion=info.versionName==null?"Version "+info.getLongVersionCode():"v"+info.versionName;
+                long newCode=info.getLongVersionCode();
+                job.check();File ready=incoming;incoming=null;
                 main.post(()->{
-                    if(cancelled||destroyed){ready.delete();if(!destroyed)finish("Cancelled","No APK selected.",false);return;}
-                    if(apk!=null)apk.delete();apk=ready; label=newLabel;packageName=newPackage;version=newVersion;refreshFile();
-                    finish("APK ready","Only install APKs you trust. Make sure this is the Wear OS build.",true);
+                    if(!current(job)||job.cancelled()){ready.delete();if(current(job))finishCancelled(job);return;}
+                    if(apk!=null)apk.delete();apk=ready;label=newLabel;packageName=newPkg;version=newVersion;versionCode=newCode;saveApk();
+                    finish(job,"APK ready","Install only APKs you trust.",true);
                 });
-            }catch(Exception e){fail("Could not open APK","Try downloading the standalone watch APK again.",e);}
+            }catch(Exception e){postFailure(job,"Could not open APK",friendly(e));}
             finally{if(incoming!=null)incoming.delete();}
         });
     }
-    private void send() {
-        if(busy||apk==null||selected==null||!paired)return;
-        var endpoint=selected;String service=selectedService;
-        File file=apk;String pkg=packageName,appLabel=label,appVersion=version;
-        new AlertDialog.Builder(this).setTitle("Install "+appLabel+"?")
-            .setMessage("Send "+appVersion+" to "+endpoint+"? Existing apps will be updated without deleting data, if signed with the same key.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Install",(d,w)->{
-                begin("Connecting to watch…");
-                work.execute(()->{
-                    boolean installed=false;
-                    try {
-                        AdbClient client=new AdbClient(this);activeClient=client;
-                        if(!client.connect(endpoint.host(),endpoint.port())&&!client.isConnected())throw new IOException("Could not connect to this address.");
-                        checkCancelled();
-                        String identity=client.identify();
-                        checkCancelled();
-                        String savedModel=prefs.getString("model","");
-                        String savedService=prefs.getString("service","");
-                        if(!savedService.isEmpty()&&savedService.equals(service)&&!savedModel.isEmpty()&&!savedModel.equals(identity))throw new IOException("Watch identity changed. Select and pair the correct watch again.");
-                        final int[] priorPercent={-2}; final String[] priorMessage={""};
-                        client.install(file,pkg,(message,percent)->{
-                            if(cancelled)throw new CancellationException();
-                            if(percent!=priorPercent[0]||!message.equals(priorMessage[0])) { priorPercent[0]=percent;priorMessage[0]=message;main.post(()->stage(message,percent)); }
-                        });
-                        installed=true;checkCancelled();
-                        main.post(()->{
-                            model=identity; prefs.edit().putString("service",service).putString("model",identity)
-                                .putString("last",appLabel+" "+appVersion+" • "+new java.text.SimpleDateFormat("d MMM, HH:mm",Locale.UK).format(new Date())).apply();
-                            finish("Installed on your watch","Verified by Android on "+identity+". You can now turn off wireless debugging.",true);refreshRecent();
-                        });
-                    }catch(Exception e){fail(installed?"Installation confirmation interrupted":"Installation not confirmed",
-                        "Keep the watch awake and check the main wireless debugging connection address. If the transfer was interrupted, check the watch before retrying.",e);}
-                    finally{closeActive();}
-                });
-            }).show();
+    private void send(){
+        if(active!=null||!paired||apk==null||selected==null)return;
+        if(!apk.isFile()||apk.length()==0){apk=null;refresh();toast("The cached APK is gone. Choose it again.");return;}
+        // The explicit primary action is the confirmation. A previously selected or paired target
+        // is independently identified before any APK bytes are sent.
+        final WatchFlow.Candidate target=selected;final File file=apk;final String pkg=packageName,appLabel=label,appVersion=version;
+        final long vc=versionCode;final String savedModel=expectedModel,savedSerial=expectedSerial;
+        Operation job=begin("Connecting to watch…");
+        work.execute(()->{
+            job.worker=Thread.currentThread();WatchTransport.Identity identity=null;Exception failure=null;boolean verified=false;
+            try{
+                job.check();WatchTransport c=factory.create();transport=c;job.check();
+                if(!c.connect(target.endpoint().host(),target.endpoint().port())&&!c.isConnected())throw new IOException("Could not connect. Enable Wireless debugging and reopen its main screen.");
+                job.check();identity=c.identify();job.check();
+                if(!WatchFlow.identityMatches(savedModel,savedSerial,identity.model(),identity.serial()))
+                    throw new IOException("This is not the previously verified watch. Pair the intended watch again. No APK was sent.");
+                c.install(file,pkg,vc,job,(message,percent)->updateStage(job,message,percent));
+                job.check();verified=true;
+            }catch(Exception e){failure=e;}finally{closeTransport();}
+            WatchTransport.Identity actual=identity;boolean ok=verified;Exception error=failure;
+            main.post(()->{
+                if(!current(job))return;
+                if(job.cancelled()){finishCancelled(job);return;}
+                if(!ok){
+                    if(!job.installStarted()){manual=null;selected=null;}
+                    finish(job,job.installStarted()?"Installation not confirmed":"Could not install",friendly(error),false);
+                    if(!job.installStarted()&&foreground){discovery.stop();discovery.start();}
+                    return;
+                }
+                expectedModel=actual.model();expectedSerial=actual.serial();pairedHost=target.endpoint().host();preferredService=target.service();firstConnection=false;manual=null;
+                prefs.edit().putString("model",expectedModel).putString("serial",expectedSerial).putString("host",pairedHost).putString("service",preferredService).putBoolean("first",false)
+                    .putString("last",appLabel+" "+appVersion+" · "+new java.text.SimpleDateFormat("d MMM, HH:mm",Locale.UK).format(new Date())).apply();
+                finish(job,"Installed on your watch",appLabel+" "+appVersion+" verified. You can turn wireless debugging off.",true);refreshRecent();
+            });
+        });
     }
-    private void checkCancelled() throws InterruptedIOException {if(cancelled)throw new InterruptedIOException("Cancelled");}
-    private void begin(String message) {
-        busy=true;cancelled=false;lastPercent=-2;lastStage="";controls();statusPanel.setVisibility(View.VISIBLE);resultText.setText("");stageText.setTextColor(INK);cancelBtn.setVisibility(View.VISIBLE);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);stage(message,-1);main.removeCallbacks(watchdog);main.postDelayed(watchdog,5000);
+    private String friendly(Exception e){
+        if(e==null)return "Try again. Check the watch’s Wireless debugging screen.";
+        String name=e.getClass().getSimpleName();
+        if(name.contains("PairingRequired")||name.contains("Authentication"))return "The watch did not accept the saved pairing. Use More options → Pair again.";
+        String raw=e.getMessage();
+        if(raw==null||raw.isBlank())return "Connection interrupted. Check Wi-Fi and wireless debugging, then retry.";
+        // The user-facing part is authored by the app; omit raw package-manager output.
+        int split=raw.indexOf("\nWatch response:");if(split>=0)raw=raw.substring(0,split);
+        return raw.length()>400?raw.substring(0,400):raw;
     }
-    private void stage(String message,int percent) {
-        lastStageAt=SystemClock.elapsedRealtime();
-        if(percent==lastPercent&&message.equals(lastStage)) return;
-        lastPercent=percent;lastStage=message;
-        stageText.setText(message+(percent>=0?" "+percent+"%":""));
-        progress.setVisibility(View.VISIBLE);progress.setIndeterminate(percent<0);if(percent>=0)progress.setProgress(percent);
+    private Operation begin(String title){
+        Operation job=new Operation(SystemClock.elapsedRealtime());active=job;lastPercent=-2;lastStage="";
+        refresh();statusPanel.setVisibility(View.VISIBLE);stageText.setTextColor(INK);stageText.setText(title);progress.setVisibility(View.VISIBLE);progress.setIndeterminate(true);resultText.setText("");
+        cancelBtn.setText("Cancel");cancelBtn.setVisibility(View.VISIBLE);cancelBtn.setEnabled(true);cancelBtn.setOnClickListener(v->requestCancel(job,false));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);main.removeCallbacks(watchdog);main.postDelayed(watchdog,1000);
+        return job;
     }
-    private void finish(String title,String message,boolean ok) {
-        if(destroyed)return;
-        busy=false; main.removeCallbacks(watchdog);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        statusPanel.setVisibility(View.VISIBLE);stageText.setText(title);stageText.setTextColor(ok?GREEN:RED);resultText.setText(message);progress.setVisibility(View.GONE);cancelBtn.setVisibility(View.GONE);refreshWatch();refreshFile();
+    private boolean current(Operation job){return !destroyed&&active==job;}
+    private void updateStage(Operation job,String message,int percent){
+        job.lastActivity=SystemClock.elapsedRealtime();
+        if(job.cancelled())throw new CancellationException();
+        if(job.postedPercent==percent&&job.postedStage.equals(message))return;
+        job.postedPercent=percent;job.postedStage=message;
+        main.post(()->{
+            if(!current(job)||job.cancelled()||lastPercent==percent&&lastStage.equals(message))return;
+            lastPercent=percent;lastStage=message;stageText.setText(percent<0?message:String.format(Locale.UK,"%s %d%%",message,percent));
+            progress.setVisibility(View.VISIBLE);progress.setIndeterminate(percent<0);if(percent>=0)progress.setProgress(percent);
+        });
     }
-    private void fail(String title,String advice,Exception e) {
-        String raw=e.getMessage();if(raw==null||raw.isBlank())raw=e.getClass().getSimpleName();
-        String safe=raw.length()>900?raw.substring(0,900):raw;
-        main.post(()->finish(cancelled?"Stopped — result not confirmed":title, (cancelled?"If installation had started, check your watch before retrying.":advice+"\n\n"+safe),false));
+    private void requestCancel(Operation job,boolean stalled){
+        if(!current(job)||!job.cancel())return;
+        cancelledAt=SystemClock.elapsedRealtime();stageText.setText(stalled?"Connection stalled — stopping…":"Stopping…");resultText.setText(WatchFlow.cancelledMessage(job.installStarted()));
+        progress.setIndeterminate(true);cancelBtn.setText("Stopping…");cancelBtn.setEnabled(false);
+        interrupt(job);
+        main.postDelayed(()->{if(current(job)&&job.cancelled())cancelBtn.setEnabled(true);},CANCEL_GRACE_MS);
     }
-    private void closeActive() {
-        AdbClient client=activeClient;activeClient=null;
-        if(client!=null)try{client.close();}catch(Exception ignored){}
+    private void interrupt(Operation job){
+        Thread t=job.worker;if(t!=null)t.interrupt();
+        WatchTransport c=transport;InputStream in=activeInput;
+        if(c!=null||in!=null)new Thread(()->{try{if(in!=null)in.close();}catch(Exception ignored){}try{if(c!=null)c.disconnect();}catch(Exception ignored){}},"watchtransfer-cancel").start();
     }
-    private void closeTransport() {
-        AdbClient client=activeClient;
-        if(client!=null)new Thread(()->{try{client.disconnect();}catch(Exception ignored){}},"watch-transfer-cancel").start();
+    private void closeTransport(){WatchTransport c=transport;if(c!=null)try{c.close();}catch(Exception ignored){}finally{transport=null;}}
+    private void finishCancelled(Operation job){finish(job,"Stopped",WatchFlow.cancelledMessage(job.installStarted()),false);}
+    private void postFailure(Operation job,String title,String message){main.post(()->{if(current(job)){if(job.cancelled())finishCancelled(job);else finish(job,title,message,false);}});}
+    private void finish(Operation job,String title,String message,boolean success){
+        if(!current(job))return;
+        active=null;main.removeCallbacks(watchdog);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        stageText.setText(title);stageText.setTextColor(success?GREEN:RED);resultText.setText(message);progress.setVisibility(View.GONE);cancelBtn.setVisibility(View.GONE);refresh();
     }
-    private void toast(String message){Toast.makeText(this,message,Toast.LENGTH_LONG).show();}
-    private void help() {
-        new AlertDialog.Builder(this).setTitle("Connect your Galaxy Watch7")
-          .setMessage("First time\n1. On the watch: Settings → About watch → Software information. Tap Software version five times.\n2. In Settings → Developer options, enable ADB debugging and Wireless debugging. Allow your network.\n3. Keep both devices on the same Wi-Fi. Open Pair new device and enter its pairing address and six-digit code in WatchTransfer.\n\nNext time\nEnable Wireless debugging and tap Find my watch. If discovery fails, enter the current connection address on the main debugging screen. A different port does not mean you must pair again.\n\nIf the watch can’t be found, avoid isolated guest networks, keep the watch awake, and toggle wireless debugging. A hotspot may help. Turn debugging off after installing.")
-          .setPositiveButton("Got it",null).show();
+    private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
+    private void help(){
+        new AlertDialog.Builder(this).setTitle("Set up your Galaxy Watch7").setMessage("1. On your watch, open Settings → About watch → Software information. Tap Software version five times.\n2. In Settings → Developer options, turn on ADB debugging and Wireless debugging. Allow your trusted Wi-Fi.\n3. Open Pair new device and enter the six-digit code here.\n\nNext time, only turn on Wireless debugging. Pair again only if the watch forgets the pairing. If automatic discovery is unavailable, use More options → Enter connection address. Turn debugging off after installing.")
+            .setPositiveButton("Got it",null).show();
     }
-    private void forget() {
-        if(busy){toast("Finish the current operation first.");return;}
-        new AlertDialog.Builder(this).setTitle("Forget this watch?")
-            .setMessage("This removes WatchTransfer’s saved pairing key and closes the app. Reopen it to pair again. Also remove WatchTransfer from the paired devices list on your watch.")
+    private void forget(){
+        if(active!=null)return;
+        new AlertDialog.Builder(this).setTitle("Forget pairing?").setMessage("Removes WatchTransfer’s saved key. Reopen the app to pair again. Remove WatchTransfer from the watch's paired devices list to revoke access.")
             .setNegativeButton("Cancel",null).setPositiveButton("Forget",(d,w)->{
                 File identity=new File(getNoBackupFilesDir(),"adb-identity.bin");
                 if(identity.exists()&&!identity.delete()){toast("Could not remove saved key.");return;}
-                prefs.edit().remove("service").remove("model").remove("paired").commit();
-                // The upstream TLS context retains the original key until the process ends.
-                // Restart explicitly rather than inadvertently using the forgotten key.
-                paired=false;selected=null;selectedService="";model="";
-                finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());
+                prefs.edit().remove("service").remove("model").remove("serial").remove("host").remove("first").remove("paired").commit();restartApp();
             }).show();
     }
+    private void restartApp(){finishAndRemoveTask();android.os.Process.killProcess(android.os.Process.myPid());}
+    // Package-private dependency substitution; not reachable from intents or UI.
+    void setTransportFactoryForTest(WatchTransport.Factory f){factory=f;}
 }

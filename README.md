@@ -2,22 +2,22 @@
 
 A phone-first APK installer for Galaxy S24 → Galaxy Watch7 (Wear OS). Original app built around the authenticated wireless ADB protocol. No PC, companion app, account, analytics or cloud upload.
 
-**Status: v0.1.0 development candidate.** Source implementation and protocol tests are provided; 34 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
+**Status: v0.2.0 development candidate.** Source implementation and protocol tests are provided; 89 local JVM smoke assertions passed. Android CI build is configured. Physical pairing/installation on an S24 and Watch7 is not yet verified. Do not treat this as a production release.
 
 ## Quick start
 
 1. Install the WatchTransfer Android APK on the phone.
 2. On the watch, enable Developer options: Settings → About watch → Software information → tap Software version repeatedly. Open Developer options and enable ADB debugging and Wireless debugging. Allow the network.
 3. On both devices, use the same trusted Wi-Fi. On the watch, open **Pair new device**. On the phone tap **Pair watch**; enter the six-digit code and pairing address (prefilled when one pairing service is discovered).
-4. Return to the watch's main Wireless debugging screen. **Find my watch** discovers the current connection address. Use **Manual connect** with this screen's IP:port only if discovery fails.
-5. Choose a standalone watch APK (or share from Files to WatchTransfer). **Send to watch**, confirm the target, and wait for **Installed on your watch**.
+4. Return to the watch's main Wireless debugging screen. WatchTransfer will discover the current connection address; use **Find my watch** if necessary. Use **Manual connect** with this screen's IP:port only if discovery fails.
+5. Choose a standalone watch APK (or share from Files to WatchTransfer). **Install on watch** (one tap after pairing and choosing the APK), and wait for **Installed on your watch**.
 6. Turn wireless debugging off when done. Next time only enable it and discover the refreshed connection address; pair again only if pairing was revoked.
 
 If there is more than one discovered target, select the address shown on your own watch. An unknown target is never chosen just because it is first in the list. Manual IPv4 fallback supports common private networks; IPv6-only and public IPs are out of scope.
 
 ## Build
 
-GitHub Actions builds and lints the debug app and executes protocol tests. See the [Actions tab](https://github.com/trimbaland/WatchTransfer/actions). On a local machine with JDK 17, SDK 35 and Gradle 8.10.2:
+GitHub Actions builds and lints the debug app, runs pure workflow and Robolectric Android UI tests, and attempts a real emulator smoke test. See the [Actions tab](https://github.com/trimbaland/WatchTransfer/actions). On a local machine with JDK 17, SDK 35 and Gradle 8.10.2:
 
 ```sh
 bash tests/run-smoke.sh
@@ -29,9 +29,9 @@ Use the APK artifact from a **successful** run, not just a source commit. CI deb
 ## Why this app is different
 
 - Distinct pairing and connection addresses, discovered with DNS-SD, with no guessed network port.
-- Local persistent pairing credentials and exact service-name reconnect; explicit manual fallback.
+- Local persistent pairing credentials and exact service-name reconnect, plus a verified-serial-guarded matching-host fallback; explicit manual fallback.
 - Files/share flow, package metadata preview, explicit confirmation.
-- Byte progress, file-sync ACK, then actual package manager install result and package path verification. 100% transfer is not success.
+- Byte progress, file-sync ACK, then actual package manager install result and exact package and version verification. 100% transfer is not success.
 - Safe update via `pm install -r`; no automatic uninstall, downgrade or data clearing.
 - Plain-language signature, ABI, split package and storage errors.
 - Watch-only feature check before transfer; no arbitrary command UI.
